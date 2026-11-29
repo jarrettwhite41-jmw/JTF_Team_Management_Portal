@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { CrewCard } from '../components/crew/CrewCard';
 import { Loader } from '../components/common/Loader';
 import { Message } from '../components/common/Message';
-import { CrewMemberWithDetails } from '../types';
+import { CrewMemberWithDetails, PageType, PortalNavigationContext } from '../types';
 import { gasService } from '../services/googleAppsScript';
 
 // Palette of Tailwind badge class sets — one per show (cycles if > 8 shows)
@@ -29,21 +29,66 @@ const SHOW_HEADER_COLORS = [
   'bg-cyan-600 text-white',
 ];
 
-export const CrewDirectory: React.FC = () => {
+interface CrewDirectoryProps {
+  onNavigate?: (page: PageType, context?: PortalNavigationContext) => void;
+  initialSearch?: string;
+  initialShowName?: string;
+}
+
+export const CrewDirectory: React.FC<CrewDirectoryProps> = ({
+  onNavigate,
+  initialSearch,
+  initialShowName,
+}) => {
   const [crewMembers, setCrewMembers] = useState<CrewMemberWithDetails[]>([]);
   const [filteredCrewMembers, setFilteredCrewMembers] = useState<CrewMemberWithDetails[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useState(initialSearch || '');
   const [dutyFilter, setDutyFilter] = useState<string>('all');
-  const [showFilter, setShowFilter] = useState<string>('all');
+  const [showFilter, setShowFilter] = useState<string>(initialShowName || 'all');
+  const [dateFilter, setDateFilter] = useState<string>('all');
+  const [dateSortOrder, setDateSortOrder] = useState<'asc' | 'desc'>('desc');
   const [viewMode, setViewMode] = useState<'grid' | 'grouped' | 'byShow'>('grid');
   const [selectedCrewMember, setSelectedCrewMember] = useState<CrewMemberWithDetails | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  const parseDateLocal = (value?: string | null): Date | null => {
+    if (!value || value === 'N/A') return null;
+    const raw = String(value).slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      const year = Number(raw.slice(0, 4));
+      const month = Number(raw.slice(5, 7)) - 1;
+      const day = Number(raw.slice(8, 10));
+      const date = new Date(year, month, day);
+      return Number.isNaN(date.getTime()) ? null : date;
+    }
+
+    const fallback = new Date(value);
+    return Number.isNaN(fallback.getTime()) ? null : fallback;
+  };
+
+  const toDateKey = (value?: string | null): string => {
+    const parsed = parseDateLocal(value);
+    if (!parsed) return '';
+    const year = parsed.getFullYear();
+    const month = String(parsed.getMonth() + 1).padStart(2, '0');
+    const day = String(parsed.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
   useEffect(() => {
     loadCrewMembers();
   }, []);
+
+  useEffect(() => {
+    if (initialSearch !== undefined) {
+      setSearchTerm(initialSearch);
+    }
+    if (initialShowName !== undefined) {
+      setShowFilter(initialShowName || 'all');
+    }
+  }, [initialSearch, initialShowName]);
 
   useEffect(() => {
     let filtered = crewMembers;
@@ -62,8 +107,24 @@ export const CrewDirectory: React.FC = () => {
     if (showFilter !== 'all') {
       filtered = filtered.filter(m => (m.ShowName || '') === showFilter);
     }
+
+    if (dateFilter !== 'all') {
+      filtered = filtered.filter(m => toDateKey(m.ShowDate || m.LastShowDate || '') === dateFilter);
+    }
+
+    filtered = [...filtered].sort((a, b) => {
+      const aDate = parseDateLocal(a.ShowDate || a.LastShowDate || '')?.getTime() ?? Number.NEGATIVE_INFINITY;
+      const bDate = parseDateLocal(b.ShowDate || b.LastShowDate || '')?.getTime() ?? Number.NEGATIVE_INFINITY;
+      const dateDiff = dateSortOrder === 'asc' ? aDate - bDate : bDate - aDate;
+      if (dateDiff !== 0) return dateDiff;
+
+      const aName = `${a.FirstName || ''} ${a.LastName || a.Lastname || ''}`.trim();
+      const bName = `${b.FirstName || ''} ${b.LastName || b.Lastname || ''}`.trim();
+      return aName.localeCompare(bName, undefined, { sensitivity: 'base' });
+    });
+
     setFilteredCrewMembers(filtered);
-  }, [crewMembers, searchTerm, dutyFilter, showFilter]);
+  }, [crewMembers, searchTerm, dutyFilter, showFilter, dateFilter, dateSortOrder]);
 
   const loadCrewMembers = async () => {
     setIsLoading(true);
@@ -85,13 +146,17 @@ export const CrewDirectory: React.FC = () => {
   // Derived data
   const uniqueDutyTypes = Array.from(new Set(crewMembers.map(m => m.DutyName).filter(Boolean))) as string[];
   const uniqueShows = Array.from(new Set(crewMembers.map(m => m.ShowName).filter(Boolean))) as string[];
-  const uniqueShowCount = uniqueShows.length;
+  const uniqueShowCount = new Set(crewMembers.map(m => m.ShowID).filter(Boolean)).size || uniqueShows.length;
   const uniqueCrewCount = new Set(crewMembers.map(m => m.PersonnelID).filter(Boolean)).size;
 
-  // Unique show dates sorted chronologically
-  const getDateKey = (m: CrewMemberWithDetails) => m.ShowDate || m.LastShowDate || '';
+  // Unique show dates sorted according to dateSortOrder (Newest First by default)
+  const getDateKey = (m: CrewMemberWithDetails) => toDateKey(m.ShowDate || m.LastShowDate || '');
   const uniqueShowDates = Array.from(new Set(crewMembers.map(getDateKey).filter(Boolean)))
-    .sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
+    .sort((a, b) => {
+      const aTime = parseDateLocal(a)?.getTime() ?? Number.NEGATIVE_INFINITY;
+      const bTime = parseDateLocal(b)?.getTime() ?? Number.NEGATIVE_INFINITY;
+      return dateSortOrder === 'asc' ? aTime - bTime : bTime - aTime;
+    });
 
   // Map each show date to a stable color index
   const showColorMap = useMemo(() => {
@@ -131,8 +196,8 @@ export const CrewDirectory: React.FC = () => {
 
   const formatDate = (dateString?: string) => {
     if (!dateString || dateString === 'N/A') return 'N/A';
-    try { return new Date(dateString).toLocaleDateString(); }
-    catch { return dateString; }
+    const date = parseDateLocal(dateString);
+    return date ? date.toLocaleDateString() : dateString;
   };
 
   const getDisplayName = (m: CrewMemberWithDetails) =>
@@ -206,6 +271,28 @@ export const CrewDirectory: React.FC = () => {
           {uniqueShows.map(show => (
             <option key={show} value={show}>{show}</option>
           ))}
+        </select>
+        <select
+          value={dateFilter}
+          onChange={(e) => setDateFilter(e.target.value)}
+          className="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-teal-500 focus:border-transparent bg-white text-sm"
+          aria-label="Filter by show date"
+          title="Filter by show date"
+        >
+          <option value="all">All Dates</option>
+          {uniqueShowDates.map(date => (
+            <option key={date} value={date}>{formatDate(date)}</option>
+          ))}
+        </select>
+        <select
+          value={dateSortOrder}
+          onChange={(e) => setDateSortOrder(e.target.value as 'asc' | 'desc')}
+          className="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-teal-500 focus:border-transparent bg-white text-sm"
+          aria-label="Sort by show date"
+          title="Sort by show date"
+        >
+          <option value="desc">Date: Newest First</option>
+          <option value="asc">Date: Oldest First</option>
         </select>
         <div className="flex rounded-lg border border-gray-300 overflow-hidden">
           <button
@@ -388,27 +475,110 @@ export const CrewDirectory: React.FC = () => {
 
             {/* All duty assignments for this person */}
             {(() => {
-              const allDuties = crewMembers.filter(m => m.PersonnelID === selectedCrewMember.PersonnelID);
-              if (allDuties.length <= 1) return null;
+              const allDuties = crewMembers
+                .filter(m => m.PersonnelID === selectedCrewMember.PersonnelID)
+                .sort((a, b) => {
+                  const aTime = parseDateLocal(a.ShowDate || a.LastShowDate || '')?.getTime() ?? 0;
+                  const bTime = parseDateLocal(b.ShowDate || b.LastShowDate || '')?.getTime() ?? 0;
+                  return bTime - aTime;
+                });
+              const dutyCount = allDuties.length;
+              const progressPct = Math.min(100, Math.round((dutyCount / 8) * 100));
               return (
-                <div>
-                  <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">
-                    All Duty Assignments ({allDuties.length})
-                  </h3>
-                  <div className="space-y-2">
-                    {allDuties.map((duty, idx) => (
-                      <div key={idx} className="flex items-center justify-between p-3 border rounded-lg hover:bg-gray-50">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="font-medium text-gray-900">{duty.DutyName || 'Unassigned'}</span>
-                          {duty.ShowName && (
-                            <span className={`px-2 py-0.5 text-xs rounded-full border ${getShowBadgeClasses(duty.ShowName)}`}>
-                              {duty.ShowName}
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-sm text-gray-500 flex-shrink-0 ml-2">{formatDate(duty.ShowDate || duty.LastShowDate)}</span>
+                <div className="space-y-4">
+                  {/* Apprentice 4/8 Duty Progress & Cross-Navigation */}
+                  <div className="rounded-lg border border-teal-200 bg-teal-50/60 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <div>
+                        <span className="text-xs font-bold uppercase tracking-wider text-teal-800">
+                          Crew Standing & Apprentice Progress
+                        </span>
+                        <p className="text-xs text-teal-700 mt-0.5">
+                          {dutyCount >= 8
+                            ? `✓ Completed ${dutyCount} duties (8-duty Mainstage graduation threshold met)`
+                            : dutyCount >= 4
+                            ? `${dutyCount}/8 duties logged — Friday Show Eligible (${8 - dutyCount} more for Saturday Big Show graduation)`
+                            : `${dutyCount}/8 duties logged (${4 - dutyCount} more for Friday eligibility)`}
+                        </p>
                       </div>
-                    ))}
+                      <span className="px-2.5 py-1 rounded-full bg-teal-700 text-white text-xs font-bold">
+                        {dutyCount} {dutyCount === 1 ? 'Duty' : 'Duties'}
+                      </span>
+                    </div>
+                    <div className="w-full h-2 bg-teal-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-teal-600 rounded-full transition-all"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                    {onNavigate && (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const name = getDisplayName(selectedCrewMember);
+                            setIsDetailModalOpen(false);
+                            onNavigate('cast', {
+                              castPersonnelId: selectedCrewMember.PersonnelID,
+                              castSearch: name,
+                            });
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-purple-600 text-white text-xs font-semibold hover:bg-purple-700 transition-colors"
+                        >
+                          🎭 Open Cast Profile →
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const name = getDisplayName(selectedCrewMember);
+                            setIsDetailModalOpen(false);
+                            onNavigate('shows', {
+                              castMemberFilter: selectedCrewMember.PersonnelID
+                                ? String(selectedCrewMember.PersonnelID)
+                                : name,
+                            });
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 transition-colors"
+                        >
+                          🎬 View Shows Performed →
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">
+                      All Duty Assignments ({allDuties.length})
+                    </h3>
+                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                      {allDuties.map((duty, idx) => (
+                        <div key={idx} className="flex items-center justify-between p-3 border rounded-lg hover:bg-gray-50">
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                            <span className="font-medium text-gray-900">{duty.DutyName || 'Unassigned'}</span>
+                            {duty.ShowName && (
+                              onNavigate ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsDetailModalOpen(false);
+                                    onNavigate('shows', { showSearch: duty.ShowDate || duty.ShowName });
+                                  }}
+                                  className={`px-2 py-0.5 text-xs rounded-full border hover:opacity-80 transition-opacity ${getShowBadgeClasses(toDateKey(duty.ShowDate || duty.LastShowDate))}`}
+                                  title="Open show in Shows"
+                                >
+                                  {duty.ShowName} →
+                                </button>
+                              ) : (
+                                <span className={`px-2 py-0.5 text-xs rounded-full border ${getShowBadgeClasses(toDateKey(duty.ShowDate || duty.LastShowDate))}`}>
+                                  {duty.ShowName}
+                                </span>
+                              )
+                            )}
+                          </div>
+                          <span className="text-sm text-gray-500 flex-shrink-0 ml-2">{formatDate(duty.ShowDate || duty.LastShowDate)}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
               );

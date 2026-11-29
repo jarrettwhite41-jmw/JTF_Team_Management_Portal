@@ -1,4 +1,4 @@
-// Core Data Types
+﻿// Core Data Types
 export interface Personnel {
   PersonnelID: number;
   FirstName: string;
@@ -7,8 +7,13 @@ export interface Personnel {
   PrimaryPhone: string;
   Instagram: string;
   Birthday: Date | string;
+  EmergencyContactName?: string;
+  EmergencyContactPhone?: string;
   IsActive?: boolean;
 }
+
+export type ProgramCategory = 'standard' | 'jtf_presents';
+export type WorkflowProfile = 'default' | 'jtf_presents';
 
 export interface ShowInformation {
   ShowID: number;
@@ -18,6 +23,12 @@ export interface ShowInformation {
   DirectorID: number | null;
   Venue: string;
   Status: 'Scheduled' | 'Canceled';
+  CastSignupEnabled?: boolean;
+  CastSignupDeadlineAt?: string | null;
+  ProgramCategory?: ProgramCategory;
+  WorkflowProfile?: WorkflowProfile;
+  AttendanceEstimate?: number | null;
+  Notes?: string | null;
 }
 
 export interface ClassOfferings {
@@ -91,6 +102,61 @@ export interface BartenderWithDetails extends Bartender {
   ShiftCount?: number;
   LastShiftDate?: string;
   LastShowName?: string;
+}
+
+export interface AppSetting {
+  setting_key: string;
+  setting_value: string;
+  description: string;
+  updated_at: string;
+}
+
+export interface CrewAvailability {
+  id: string;
+  show_id: number;
+  personnel_id: number;
+  role: 'Tech' | 'House' | 'Box';
+  status: 'available' | 'confirmed' | 'not_available';
+  created_at: string;
+  updated_at: string;
+  personnel?: {
+    first_name: string;
+    last_name: string;
+  };
+}
+
+export interface CrewShowAvailability {
+  id: string;
+  show_id: number;
+  personnel_id: number;
+  status: 'available' | 'not_available';
+  availability_note: string | null;
+  preferred_crew_duty: 'bartender' | null;
+  created_at: string;
+  updated_at: string;
+  personnel?: {
+    first_name: string;
+    last_name: string;
+  };
+}
+
+export interface PerformerSelectionAvailability {
+  personnel_id: number;
+  availability_status: 'available' | 'not_available' | 'alternate' | null;
+  availability_note: string | null;
+}
+
+export interface BartenderSlot {
+  id: string;
+  show_id: number;
+  personnel_id: number | null;
+  is_locked: boolean;
+  claimed_at: string | null;
+  updated_at: string;
+  personnel?: {
+    first_name: string;
+    last_name: string;
+  };
 }
 
 export interface Inventory {
@@ -195,6 +261,44 @@ export interface WorkshopRegistration {
   CheckedIn?: boolean;
 }
 
+export interface ClassSessionSubstitute {
+  SubstituteID?: number;
+  OfferingID: number;
+  SessionDate: string; // YYYY-MM-DD
+  PersonnelID: number;
+  TeacherID?: number | null;
+  SubstituteName: string;
+  Notes?: string;
+  CreatedAt?: string;
+}
+
+// Corporate Gig Tracking (Internal Management Only)
+export interface CorporateGigPerformer {
+  PersonnelID: number;
+  FullName: string;
+  Role?: string; // e.g. "Performer", "Host", "Musician"
+  PayoutAmount?: number;
+  PayoutStatus?: 'Pending' | 'Paid' | 'Waived';
+}
+
+export interface CorporateGig {
+  GigID: string | number;
+  ClientName: string;
+  GigTitle: string;
+  GigDate: string; // YYYY-MM-DD
+  GigTime?: string;
+  Location: string; // Venue / Client Address
+  LeadPersonnelID?: number | null;
+  LeadName?: string;
+  Status: 'Inquiry' | 'Confirmed' | 'Completed' | 'Cancelled';
+  TotalClientFee?: number;
+  PerformerPayRate?: number;
+  Performers: CorporateGigPerformer[];
+  Notes?: string;
+  CreatedAt?: string;
+  UpdatedAt?: string;
+}
+
 // Extended Types for UI
 export interface PersonnelWithDetails extends Personnel {
   isStudent?: boolean;
@@ -219,8 +323,18 @@ export interface CastMemberWithDetails extends ShowPerformances {
   OutOfTown?: number;
   LimitedInactive?: number;
   ImageURL?: string;
-  // Show details
+  // Show & relationship details
   LastShowDate?: string;
+  ShowCount?: number;
+  CrewDutyCount?: number;
+  LastCrewDate?: string;
+  DirectedCount?: number;
+  LastDirectedDate?: string;
+  DaysSinceCrewOrDirecting?: number | null;
+  EligibilityStatus?: string;
+  MilestoneBadge?: string | null;
+  TopCoStars?: Array<{ personnelId: number; name: string; count: number }>;
+  TopDirectors?: Array<{ name: string; count: number }>;
   Status: string;
 }
 
@@ -246,8 +360,44 @@ export interface CrewMemberWithDetails extends CrewDuties {
 export interface ShowWithDetails extends ShowInformation {
   DirectorName?: string;
   ShowTypeName?: string;
+  ProgramCategory?: ProgramCategory;
+  WorkflowProfile?: WorkflowProfile;
   CastMembers?: PersonnelWithDetails[];
   CrewMembers?: PersonnelWithDetails[];
+  CastCount?: number;
+  CrewCount?: number;
+}
+
+export type JtfPresentsRequestStatus = 'pending' | 'approved' | 'rejected' | 'needs_changes' | 'cancelled';
+
+export interface JtfPresentsOpenDate {
+  SlotDate: string;
+  IsOpen: boolean;
+  Note?: string | null;
+  OpenedByPersonnelID?: number | null;
+  OpenedAt?: string | null;
+  ClosedAt?: string | null;
+}
+
+export interface JtfPresentsRequest {
+  RequestID: string;
+  RequestedByPersonnelID: number;
+  RequestedShowName: string;
+  RequestedShowDate: string;
+  RequestedShowDetails: string;
+  RequestedPerformers?: string | null;
+  RequestedPerformerPersonnelIDs?: number[] | null;
+  RequestedTech?: string | null;
+  RequestedCrewNotes?: string | null;
+  RequestStatus: JtfPresentsRequestStatus;
+  ApprovedShowID?: number | null;
+  ApprovedByPersonnelID?: number | null;
+  ApprovedAt?: string | null;
+  RejectedByPersonnelID?: number | null;
+  RejectedAt?: string | null;
+  RejectionNote?: string | null;
+  CreatedAt: string;
+  UpdatedAt: string;
 }
 
 export interface ClassWithDetails extends ClassOfferings {
@@ -266,6 +416,8 @@ export interface StudentWithDetails extends Personnel {
   CurrentLevelName?: string;
   ClassesCompleted?: number;
   ActiveEnrollments?: number;
+  WelcomePackageSigned?: boolean;
+  WelcomePackageSignedAt?: string | null;
 }
 
 export interface EnrollmentWithDetails extends StudentEnrollments {
@@ -298,6 +450,8 @@ export interface StudentProfileData {
   EnrollmentDate: Date | string;
   StudentStatus: 'Active' | 'Inactive' | 'Graduated';
   CurrentLevel?: number;
+  WelcomePackageSigned?: boolean;
+  WelcomePackageSignedAt?: string | null;
   // Aggregated data
   Enrollments: EnrollmentWithDetails[];
   Progression: ProgressionWithDetails[];
@@ -409,6 +563,7 @@ export type PageType =
   | 'class-management'
   | 'shows'
   | 'show-management'
+  | 'ticketing'
   | 'workshops'
   | 'special-guests'
   | 'teacher-management'
@@ -419,7 +574,13 @@ export type PageType =
   | 'inventory'
   | 'scheduling'
   | 'student-directory'
-  | 'student-profile';
+  | 'student-profile'
+  | 'skills-management'
+  | 'season-planner'
+  | 'crm-operations'
+  | 'corporate-gigs'
+  | 'business-metrics'
+  | 'settings';
 
 export interface NavigationItem {
   id: PageType;
@@ -427,9 +588,128 @@ export interface NavigationItem {
   icon: string;
 }
 
-export type PortalName = 'team' | 'instructor' | 'director' | 'cast' | 'student';
+export interface PortalNavigationContext {
+  crmTab?:
+    | 'student_leads'
+    | 'rentals'
+    | 'outreach_leads'
+    | 'scheduling'
+    | 'refunds'
+    | 'credits'
+    | 'makeups'
+    | 'welcome_packages'
+    | 'contact_inquiries'
+    | 'communications';
+  directorFilter?: string;
+  castMemberFilter?: string;
+  showSearch?: string;
+  castSearch?: string;
+  castPersonnelId?: number;
+  crewSearch?: string;
+  crewShowName?: string;
+  gameId?: number;
+  gameSearch?: string;
+  metricsTab?: 'teaching' | 'overview' | 'stage_analytics';
+}
 
-export type PortalAccessRole = 'admin' | 'manager' | 'director' | 'teacher' | 'cast' | 'student';
+export type TicketingPlatform = 'eventbrite' | 'ticketweb' | 'square' | 'box_office';
+
+export interface TicketingIntegration {
+  IntegrationID: number;
+  Platform: TicketingPlatform;
+  ApiKey?: string;
+  ApiSecret?: string;
+  OrganizationId?: string;
+  VenueId?: string;
+  SiteId?: string;
+  StoreUrl?: string;
+  LocationId?: string;
+  ApplicationId?: string;
+  IsActive: boolean;
+  LastSyncedAt?: string | null;
+  SyncStatus: 'idle' | 'syncing' | 'success' | 'error';
+  SyncError?: string | null;
+  Settings?: Record<string, any>;
+}
+
+export interface ShowTicketing {
+  TicketLinkId: number;
+  ShowID: number;
+  Platform: TicketingPlatform;
+  ExternalEventId?: string;
+  ExternalEventUrl?: string;
+  TotalCapacity: number;
+  SoldCount: number;
+  HeldCount: number;
+  GrossRevenue: number;
+  Currency: string;
+  TicketStatus: 'open' | 'paused' | 'sold_out' | 'closed';
+  DoorWalkupCount: number;
+  DoorWalkupRevenue: number;
+  CheckedInCount: number;
+  LastSyncedAt?: string | null;
+}
+
+export interface ShowTicketTier {
+  TierId: number;
+  ShowID: number;
+  Platform: TicketingPlatform;
+  TierName: string;
+  Price: number;
+  Capacity: number;
+  SoldCount: number;
+  IsAvailable: boolean;
+}
+
+export interface ShowTicketingSummary {
+  ShowID: number;
+  ShowDate: string;
+  ShowTime: string;
+  ShowTypeName: string;
+  Venue: string;
+  Status: string;
+  TotalCapacity: number;
+  TotalSold: number;
+  TotalHeld: number;
+  TotalGrossRevenue: number;
+  TicketWebSold: number;
+  TicketWebRevenue: number;
+  TicketWebEventUrl?: string;
+  EventbriteSold: number;
+  EventbriteRevenue: number;
+  EventbriteEventUrl?: string;
+  SquareSold: number;
+  SquareRevenue: number;
+  SquareEventUrl?: string;
+  DoorWalkupCount: number;
+  DoorWalkupRevenue: number;
+  CheckedInCount: number;
+  RemainingCapacity: number;
+  TicketStatus: 'open' | 'paused' | 'sold_out' | 'closed';
+  PlatformsLinked: TicketingPlatform[];
+  AutoBalanceEnabled?: boolean;
+}
+
+export interface TicketingOverviewStats {
+  totalGrossRevenue: number;
+  totalTicketsSold: number;
+  totalCapacity: number;
+  overallFillRate: number;
+  ticketWebRevenue: number;
+  ticketWebSold: number;
+  eventbriteRevenue: number;
+  eventbriteSold: number;
+  squareRevenue: number;
+  squareSold: number;
+  doorRevenue: number;
+  doorSold: number;
+  upcomingShowsCount: number;
+  soldOutShowsCount: number;
+}
+
+export type PortalName = 'team' | 'instructor' | 'director' | 'cast' | 'student' | 'crew';
+
+export type PortalAccessRole = 'admin' | 'manager' | 'director' | 'teacher' | 'cast' | 'student' | 'crew';
 
 export interface PortalUserAccess {
   AccessID: string;

@@ -4,6 +4,7 @@ import { Loader } from '../common/Loader';
 import { Message } from '../common/Message';
 import { ClassEditModal } from './ClassEditModal';
 import { gasService } from '../../services/googleAppsScript';
+import { welcomePackageService } from '../../services/welcomePackageService';
 
 interface ClassManagementModalProps {
   isOpen: boolean;
@@ -24,6 +25,8 @@ interface Student {
   EnrollmentID?: number;
   EnrollmentDate?: string;
   CompletionStatus?: string;
+  WelcomePackageSigned?: boolean;
+  WelcomePackageSignedAt?: string | null;
 }
 
 type Tab = 'roster' | 'attendance' | 'skills' | 'notes' | 'enrolled' | 'add';
@@ -49,7 +52,7 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
 
   const [searchTerm, setSearchTerm] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [message, setMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>('roster');
   const [showEditModal, setShowEditModal] = useState(false);
   const [selectedStudentIds, setSelectedStudentIds] = useState<Set<number>>(new Set());
@@ -73,6 +76,26 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
   const [addingNoteFor, setAddingNoteFor] = useState<number | null>(null);
   const [newNoteText, setNewNoteText] = useState('');
   const [savingNote, setSavingNote] = useState(false);
+  const [sendingPacketStudentId, setSendingPacketStudentId] = useState<number | null>(null);
+  const [isBatchSendingRosterPackets, setIsBatchSendingRosterPackets] = useState(false);
+
+  // Day-of Substitute Instructors state
+  const [sessionSubs, setSessionSubs] = useState<any[]>([]);
+  const [allTeachers, setAllTeachers] = useState<any[]>([]);
+  const [selectedSubTeacherId, setSelectedSubTeacherId] = useState<number | ''>('');
+  const [subNote, setSubNote] = useState('');
+  const [savingSub, setSavingSub] = useState(false);
+
+  // Quick-create & enroll person state
+  const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
+  const [isSubmittingQuickAdd, setIsSubmittingQuickAdd] = useState(false);
+  const [quickAddForm, setQuickAddForm] = useState({
+    FirstName: '',
+    LastName: '',
+    PrimaryEmail: '',
+    PrimaryPhone: '',
+    SendWelcomePacket: true,
+  });
 
   const [offeringStatus, setOfferingStatus] = useState<'Upcoming' | 'In Progress' | 'Completed' | 'Cancelled'>(
     classOffering?.Status || 'Upcoming',
@@ -124,7 +147,6 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
         ClassDate: row.ClassDate,
         PresentCount: 0,
         LateCount: 0,
-        ExcusedCount: 0,
         AbsentCount: 0,
         MarkedCount: 0,
         AttendancePct: 0,
@@ -133,8 +155,7 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
       current.MarkedCount += 1;
       if (row.AttendanceStatus === 'Present') current.PresentCount += 1;
       if (row.AttendanceStatus === 'Late') current.LateCount += 1;
-      if (row.AttendanceStatus === 'Excused') current.ExcusedCount += 1;
-      if (row.AttendanceStatus === 'Absent') current.AbsentCount += 1;
+      if (row.AttendanceStatus === 'Absent' || row.AttendanceStatus === 'Excused') current.AbsentCount += 1;
 
       byDateMap.set(row.ClassDate, current);
     }
@@ -194,8 +215,11 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
     try {
       const response = await gasService.getAllStudentsWithDetails();
       if (response.success) {
-        const enrolledIds = enrolledStudents.map((student) => student.StudentID);
-        const available = (response.data || []).filter((student: Student) => !enrolledIds.includes(student.StudentID));
+        // Exclude only active enrollments so that students removed by admin (ADMIN status) can be re-enrolled
+        const activeEnrolledIds = enrolledStudents
+          .filter((student) => normalizeStatus(student.CompletionStatus) !== 'ADMIN')
+          .map((student) => student.StudentID);
+        const available = (response.data || []).filter((student: Student) => !activeEnrolledIds.includes(student.StudentID));
         setAvailableStudents(available);
       } else {
         setMessage({ type: 'error', text: response.error || 'Failed to load students' });
@@ -253,9 +277,13 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
     const enrollmentIds = detailEnrollments.map((enrollment: any) => enrollment.EnrollmentID).filter(Boolean);
     setLoadingNotes(true);
 
-    const [logsRes, notesRes] = await Promise.all([
+    const [logsRes, notesRes, teachersRes, subsRes] = await Promise.all([
       gasService.getSessionLogsForOffering(classOffering.OfferingID),
       gasService.getProgressNotesForOffering(enrollmentIds, classOffering.OfferingID),
+      typeof gasService.getAllTeachers === 'function' ? gasService.getAllTeachers() : Promise.resolve({ success: true, data: [] }),
+      typeof gasService.getClassSessionSubstitutes === 'function' 
+        ? gasService.getClassSessionSubstitutes(classOffering.OfferingID) 
+        : Promise.resolve({ success: true, data: [] }),
     ]);
 
     if (logsRes.success && Array.isArray(logsRes.data)) {
@@ -266,7 +294,62 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
       setProgressNotes(notesRes.data);
     }
 
+    if (teachersRes.success && Array.isArray(teachersRes.data)) {
+      setAllTeachers(teachersRes.data);
+    }
+
+    if (subsRes.success && Array.isArray(subsRes.data)) {
+      setSessionSubs(subsRes.data);
+    }
+
     setLoadingNotes(false);
+  };
+
+  const handleAddSubstitute = async () => {
+    if (!selectedSubTeacherId) return;
+    const teacher = allTeachers.find((t: any) => t.TeacherID === Number(selectedSubTeacherId));
+    if (!teacher) return;
+
+    setSavingSub(true);
+    try {
+      const subName = `${teacher.FirstName || ''} ${teacher.LastName || ''}`.trim() || 'Substitute';
+      const res = await gasService.addClassSessionSubstitute({
+        OfferingID: classOffering.OfferingID,
+        SessionDate: sessionDate,
+        PersonnelID: teacher.PersonnelID,
+        TeacherID: teacher.TeacherID,
+        SubstituteName: subName,
+        Notes: subNote.trim(),
+      });
+
+      if (res.success) {
+        setMessage({ type: 'success', text: `Added substitute instructor ${subName} for ${sessionDate}.` });
+        setSelectedSubTeacherId('');
+        setSubNote('');
+        const subsRes = await gasService.getClassSessionSubstitutes(classOffering.OfferingID);
+        if (subsRes.success) setSessionSubs(subsRes.data || []);
+      } else {
+        setMessage({ type: 'error', text: res.error || 'Failed to add substitute.' });
+      }
+    } catch {
+      setMessage({ type: 'error', text: 'Error adding substitute instructor.' });
+    } finally {
+      setSavingSub(false);
+    }
+  };
+
+  const handleRemoveSubstitute = async (substituteId: number) => {
+    try {
+      const res = await gasService.removeClassSessionSubstitute(substituteId);
+      if (res.success) {
+        setMessage({ type: 'success', text: 'Substitute removed.' });
+        setSessionSubs((prev) => prev.filter((s) => s.SubstituteID !== substituteId));
+      } else {
+        setMessage({ type: 'error', text: res.error || 'Failed to remove substitute.' });
+      }
+    } catch {
+      setMessage({ type: 'error', text: 'Error removing substitute.' });
+    }
   };
 
   useEffect(() => {
@@ -324,6 +407,156 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
     }
   };
 
+  const handleQuickCreateAndEnroll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickAddForm.FirstName.trim() || !quickAddForm.LastName.trim()) {
+      setMessage({ type: 'error', text: 'First name and last name are required.' });
+      return;
+    }
+
+    setIsSubmittingQuickAdd(true);
+    try {
+      // 1. Create or retrieve personnel
+      const personPayload = {
+        FirstName: quickAddForm.FirstName.trim(),
+        LastName: quickAddForm.LastName.trim(),
+        PrimaryEmail: quickAddForm.PrimaryEmail.trim(),
+        PrimaryPhone: quickAddForm.PrimaryPhone.trim(),
+      };
+
+      const personRes = await gasService.createPersonnel(personPayload);
+      if (!personRes.success || !personRes.data) {
+        throw new Error(personRes.error || 'Failed to create personnel record.');
+      }
+
+      const createdPersonnelId = personRes.data.PersonnelID;
+
+      // 2. Ensure StudentInfo profile exists
+      const studentRes = await gasService.addPersonAsStudent(createdPersonnelId);
+      if (!studentRes.success || !studentRes.data) {
+        throw new Error(studentRes.error || 'Failed to initialize student profile.');
+      }
+
+      const createdStudentId = studentRes.data.StudentID;
+
+      // 3. Enroll student directly in this class
+      const enrollRes = await gasService.enrollStudent(classOffering.OfferingID, createdStudentId);
+      if (!enrollRes.success) {
+        throw new Error(enrollRes.error || 'Failed to enroll student in class.');
+      }
+
+      // 4. Optionally dispatch Welcome Packet
+      let welcomePacketNotice = '';
+      if (quickAddForm.SendWelcomePacket && quickAddForm.PrimaryEmail.trim()) {
+        try {
+          const packetRes = await welcomePackageService.sendWelcomePacket({
+            studentId: createdStudentId,
+            studentName: `${personPayload.FirstName} ${personPayload.LastName}`.trim(),
+            studentEmail: personPayload.PrimaryEmail,
+            className: classOffering?.LevelName || classOffering?.OfferingName || 'Just The Funny Classes',
+          });
+          if (packetRes.success) {
+            welcomePacketNotice = ' & Welcome Packet emailed';
+          }
+        } catch (packetErr) {
+          console.warn('Welcome packet error during quick-enroll:', packetErr);
+        }
+      }
+
+      // Refresh rosters
+      await loadEnrolledStudents();
+      await loadAvailableStudents();
+      await loadClassDetails();
+      onRefresh();
+
+      setMessage({
+        type: 'success',
+        text: `Student ${personPayload.FirstName} ${personPayload.LastName} created, enrolled${welcomePacketNotice}!`,
+      });
+
+      // Reset & close quick-add form
+      setQuickAddForm({
+        FirstName: '',
+        LastName: '',
+        PrimaryEmail: '',
+        PrimaryPhone: '',
+        SendWelcomePacket: true,
+      });
+      setIsQuickAddOpen(false);
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err?.message || 'Error quick-enrolling student.' });
+    } finally {
+      setIsSubmittingQuickAdd(false);
+    }
+  };
+
+  const handleSendPacketToStudent = async (student: Student) => {
+    if (!student.PrimaryEmail) {
+      setMessage({ type: 'error', text: `Cannot send welcome packet: No email for ${student.FirstName} ${student.LastName}.` });
+      return;
+    }
+    setSendingPacketStudentId(student.StudentID);
+    try {
+      const res = await welcomePackageService.sendWelcomePacket({
+        studentId: student.StudentID,
+        studentName: `${student.FirstName} ${student.LastName}`.trim(),
+        studentEmail: student.PrimaryEmail,
+        className: classOffering?.LevelName || classOffering?.OfferingName || 'Just The Funny Classes',
+      });
+      if (res.success) {
+        setMessage({
+          type: 'success',
+          text: `Personalized welcome packet sent to ${student.FirstName} ${student.LastName}!`,
+        });
+        await loadEnrolledStudents();
+      } else {
+        setMessage({
+          type: 'error',
+          text: res.error || `Failed to send welcome packet to ${student.FirstName} ${student.LastName}.`,
+        });
+      }
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err?.message || 'Error sending welcome packet.' });
+    } finally {
+      setSendingPacketStudentId(null);
+    }
+  };
+
+  const handleBatchSendRosterPackets = async () => {
+    const pendingStudents = enrolledStudents.filter((s) => !s.WelcomePackageSigned && s.PrimaryEmail);
+    if (pendingStudents.length === 0) {
+      setMessage({ type: 'info', text: 'All enrolled students have already signed or lack valid email addresses.' });
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Send personalized welcome packets to ${pendingStudents.length} student(s) with pending status?`
+    );
+    if (!confirmed) return;
+
+    setIsBatchSendingRosterPackets(true);
+    try {
+      const className = classOffering?.LevelName || classOffering?.OfferingName || 'Just The Funny Classes';
+      const batchRes = await welcomePackageService.batchSendWelcomePackets(
+        pendingStudents.map((s) => ({
+          studentId: s.StudentID,
+          studentName: `${s.FirstName} ${s.LastName}`.trim(),
+          studentEmail: s.PrimaryEmail,
+        })),
+        { className }
+      );
+      setMessage({
+        type: 'success',
+        text: `Sent ${batchRes.sent} of ${pendingStudents.length} welcome packets successfully.`,
+      });
+      await loadEnrolledStudents();
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err?.message || 'Error during batch packet dispatch.' });
+    } finally {
+      setIsBatchSendingRosterPackets(false);
+    }
+  };
+
   const toggleStudentSelection = (studentId: number) => {
     setSelectedStudentIds((previous) => {
       const next = new Set(previous);
@@ -374,14 +607,14 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
     }
   };
 
-  const handleAttendance = async (enrollmentId: number, status: 'Present' | 'Absent' | 'Late' | 'Excused') => {
+  const handleAttendance = async (enrollmentId: number, status: 'Present' | 'Absent' | 'Late') => {
     setSavingAttendanceFor(enrollmentId);
     const response = await gasService.updateClassAttendance({
       enrollmentId,
       offeringId: classOffering.OfferingID,
       classDate: sessionDate,
       status,
-      notes: status === 'Late' || status === 'Excused' ? status : '',
+      notes: status === 'Late' ? status : '',
     });
 
     if (response.success) {
@@ -520,8 +753,7 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
       const records = attendanceRecords.filter((row: any) => row.EnrollmentID === enrollment.EnrollmentID);
       const present = records.filter((row: any) => row.AttendanceStatus === 'Present').length;
       const late = records.filter((row: any) => row.AttendanceStatus === 'Late').length;
-      const excused = records.filter((row: any) => row.AttendanceStatus === 'Excused').length;
-      const absent = records.filter((row: any) => row.AttendanceStatus === 'Absent').length;
+      const absent = records.filter((row: any) => row.AttendanceStatus === 'Absent' || row.AttendanceStatus === 'Excused').length;
       const marked = records.length;
 
       return {
@@ -530,7 +762,6 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
         status: enrollment.Status,
         presentCount: present,
         lateCount: late,
-        excusedCount: excused,
         absentCount: absent,
         markedCount: marked,
         attendancePct: marked > 0 ? Math.round(((present + late) / marked) * 100) : 0,
@@ -597,19 +828,35 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
         </div>
 
         {showSearch && (
-          <div className="px-6 py-4">
-            <div className="relative">
+          <div className="px-6 py-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+            <div className="relative flex-1">
               <input
                 type="text"
                 placeholder="Search students..."
                 value={searchTerm}
                 onChange={(event) => setSearchTerm(event.target.value)}
-                className="w-full px-4 py-2 pl-10 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-transparent"
+                className="w-full px-4 py-2 pl-10 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-transparent text-sm"
               />
               <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
               </svg>
             </div>
+            {activeTab === 'add' && (
+              <button
+                type="button"
+                onClick={() => setIsQuickAddOpen((prev) => !prev)}
+                className={`px-3.5 py-2 text-sm font-semibold rounded-lg border transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                  isQuickAddOpen
+                    ? 'bg-primary-50 text-primary-700 border-primary-300'
+                    : 'bg-primary-600 text-white border-primary-600 hover:bg-primary-700'
+                }`}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={isQuickAddOpen ? "M6 18L18 6M6 6l12 12" : "M12 4v16m8-8H4"} />
+                </svg>
+                {isQuickAddOpen ? 'Close Quick Add' : '+ Quick Add & Enroll New Person'}
+              </button>
+            )}
           </div>
         )}
 
@@ -645,17 +892,21 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
                           </span>
                         </div>
                         <div className="flex gap-2 flex-wrap">
-                          {(['Present', 'Absent', 'Late', 'Excused'] as const).map((status) => {
+                          {(['Present', 'Absent', 'Late'] as const).map((status) => {
                             const isActive = attendanceForDate.get(enrollment.EnrollmentID) === status;
                             return (
                               <button
                                 key={status}
                                 disabled={savingAttendanceFor === enrollment.EnrollmentID}
                                 onClick={() => handleAttendance(enrollment.EnrollmentID, status)}
-                                className={`text-xs px-2 py-1 rounded border transition-colors ${
+                                className={`text-xs px-2.5 py-1 rounded-md border font-medium transition-colors ${
                                   isActive
-                                    ? 'bg-primary-600 text-white border-primary-600'
-                                    : 'border-gray-300 hover:bg-primary-50 hover:border-primary-300 hover:text-primary-700'
+                                    ? status === 'Present'
+                                      ? 'bg-emerald-600 text-white border-emerald-600'
+                                      : status === 'Late'
+                                      ? 'bg-amber-600 text-white border-amber-600'
+                                      : 'bg-rose-600 text-white border-rose-600'
+                                    : 'border-gray-300 hover:bg-gray-100 hover:text-gray-900'
                                 } ${savingAttendanceFor === enrollment.EnrollmentID ? 'opacity-60 cursor-not-allowed' : ''}`}
                               >
                                 {status}
@@ -683,7 +934,6 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
                               <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-gray-700">
                                 <p>Present: {summary.presentCount}</p>
                                 <p>Late: {summary.lateCount}</p>
-                                <p>Excused: {summary.excusedCount}</p>
                                 <p>Absent: {summary.absentCount}</p>
                                 <p>Marked: {summary.markedCount}/{classDates.length}</p>
                                 <p className="font-semibold text-primary-700">Attendance: {summary.attendancePct}%</p>
@@ -699,7 +949,6 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
                                 <th className="text-left px-2 py-2 font-semibold">Student</th>
                                 <th className="text-right px-2 py-2 font-semibold">Present</th>
                                 <th className="text-right px-2 py-2 font-semibold">Late</th>
-                                <th className="text-right px-2 py-2 font-semibold">Excused</th>
                                 <th className="text-right px-2 py-2 font-semibold">Absent</th>
                                 <th className="text-right px-2 py-2 font-semibold">Marked</th>
                                 <th className="text-right px-2 py-2 font-semibold">Attendance</th>
@@ -714,7 +963,6 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
                                   </td>
                                   <td className="text-right px-2 py-2">{summary.presentCount}</td>
                                   <td className="text-right px-2 py-2">{summary.lateCount}</td>
-                                  <td className="text-right px-2 py-2">{summary.excusedCount}</td>
                                   <td className="text-right px-2 py-2">{summary.absentCount}</td>
                                   <td className="text-right px-2 py-2">{summary.markedCount}/{classDates.length}</td>
                                   <td className="text-right px-2 py-2 font-semibold text-primary-700">{summary.attendancePct}%</td>
@@ -742,7 +990,6 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
                             <div className="flex gap-3 flex-wrap text-[11px] text-gray-600">
                               <span>Present: {day.PresentCount}</span>
                               <span>Late: {day.LateCount}</span>
-                              <span>Excused: {day.ExcusedCount}</span>
                               <span>Absent: {day.AbsentCount}</span>
                             </div>
                           </div>
@@ -921,6 +1168,82 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
                     />
                   </div>
 
+                  {/* Day-of Substitute Instructors Tracker */}
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+                    <div className="flex items-center justify-between mb-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-base">🔄</span>
+                        <h4 className="text-sm font-semibold text-amber-900">
+                          Substitute Instructors for {sessionDate}
+                        </h4>
+                      </div>
+                      <span className="text-xs text-amber-700 font-medium">
+                        Covers & Additional Faculty
+                      </span>
+                    </div>
+                    <p className="text-xs text-amber-800 mb-3">
+                      Log any faculty member(s) subbing or co-teaching on this specific session date. Multiple subs can be added.
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-2 mb-3">
+                      <select
+                        value={selectedSubTeacherId}
+                        onChange={(e) => setSelectedSubTeacherId(e.target.value ? Number(e.target.value) : '')}
+                        className="text-xs border border-amber-300 rounded-lg px-2.5 py-1.5 bg-white text-gray-800 font-medium outline-none focus:ring-2 focus:ring-amber-400"
+                      >
+                        <option value="">Select Instructor to Sub...</option>
+                        {allTeachers.map((teacher: any) => (
+                          <option key={teacher.TeacherID} value={teacher.TeacherID}>
+                            {teacher.FirstName} {teacher.LastName}
+                          </option>
+                        ))}
+                      </select>
+
+                      <input
+                        type="text"
+                        value={subNote}
+                        onChange={(e) => setSubNote(e.target.value)}
+                        placeholder="Notes (e.g. covering first hour, full session)"
+                        className="text-xs border border-amber-300 rounded-lg px-2.5 py-1.5 bg-white text-gray-800 flex-1 min-w-[180px] outline-none focus:ring-2 focus:ring-amber-400"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={handleAddSubstitute}
+                        disabled={!selectedSubTeacherId || savingSub}
+                        className="px-3 py-1.5 bg-amber-600 text-white text-xs font-semibold rounded-lg hover:bg-amber-700 disabled:opacity-50 transition-colors shadow-sm"
+                      >
+                        {savingSub ? 'Adding...' : '+ Add Sub'}
+                      </button>
+                    </div>
+
+                    {sessionSubs.filter((sub: any) => String(sub.SessionDate) === String(sessionDate)).length === 0 ? (
+                      <p className="text-xs text-amber-600 italic">No substitutes logged for this date (regular instructor teaching).</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {sessionSubs
+                          .filter((sub: any) => String(sub.SessionDate) === String(sessionDate))
+                          .map((sub: any) => (
+                            <div
+                              key={sub.SubstituteID}
+                              className="flex items-center gap-2 bg-white border border-amber-300 px-2.5 py-1 rounded-lg text-xs shadow-sm"
+                            >
+                              <span className="font-semibold text-gray-900">{sub.SubstituteName}</span>
+                              {sub.Notes && <span className="text-gray-500 text-[11px]">({sub.Notes})</span>}
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSubstitute(sub.SubstituteID)}
+                                className="text-gray-400 hover:text-red-600 font-bold ml-1"
+                                title="Remove substitute"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+
                   {loadingNotes ? (
                     <Loader text="Loading notes..." />
                   ) : (
@@ -1071,54 +1394,102 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
             </div>
           ) : activeTab === 'roster' ? (
             filteredStudents.length > 0 ? (
-              <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-gray-200">
-                  <thead className="bg-gray-50">
-                    <tr>
-                      <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Student Name</th>
-                      <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Email</th>
-                      <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Enrolled Date</th>
-                      <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-                      <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="bg-white divide-y divide-gray-200">
-                    {filteredStudents.map((student: Student) => (
-                      <tr key={student.StudentID} className="hover:bg-gray-50">
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          <div className="text-sm font-medium text-gray-900">{student.FirstName} {student.LastName}</div>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          <div className="text-sm text-gray-600">{student.PrimaryEmail}</div>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          <div className="text-sm text-gray-600">{student.EnrollmentDate ? new Date(student.EnrollmentDate).toLocaleDateString() : 'N/A'}</div>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          <select
-                            value={student.CompletionStatus || 'Active'}
-                            onChange={(event) => handleStatusChange(student.EnrollmentID!, event.target.value)}
-                            className="text-sm border-gray-300 rounded-md focus:ring-primary-500 focus:border-primary-500"
-                          >
-                            <option value="Active">Active</option>
-                            <option value="Completed">Completed</option>
-                            <option value="Dropped">Dropped</option>
-                            <option value="Withdrawn">Withdrawn</option>
-                          </select>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          <button
-                            onClick={() => handleRemoveStudent(student.EnrollmentID!)}
-                            className="text-xs px-2 py-1 text-red-600 border border-red-300 rounded hover:bg-red-50 transition-colors"
-                            title="Remove student from class"
-                          >
-                            Remove
-                          </button>
-                        </td>
+              <div className="space-y-3">
+                <div className="flex justify-end items-center">
+                  <button
+                    type="button"
+                    onClick={handleBatchSendRosterPackets}
+                    disabled={isBatchSendingRosterPackets || filteredStudents.filter((s: Student) => !s.WelcomePackageSigned).length === 0}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-2xs"
+                    title="Send welcome packets to all students in this class who haven't signed yet"
+                  >
+                    {isBatchSendingRosterPackets ? (
+                      <>
+                        <span className="animate-spin inline-block h-3 w-3 border-2 border-white border-t-transparent rounded-full" />
+                        Sending...
+                      </>
+                    ) : (
+                      <>
+                        <span>✉️</span>
+                        Batch Send Welcome Packets ({filteredStudents.filter((s: Student) => !s.WelcomePackageSigned).length})
+                      </>
+                    )}
+                  </button>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="min-w-full divide-y divide-gray-200">
+                    <thead className="bg-gray-50">
+                      <tr>
+                        <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Student Name</th>
+                        <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Email</th>
+                        <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Enrolled Date</th>
+                        <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Welcome Pkg</th>
+                        <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                        <th scope="col" className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="bg-white divide-y divide-gray-200">
+                      {filteredStudents.map((student: Student) => (
+                        <tr key={student.StudentID} className="hover:bg-gray-50">
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="text-sm font-medium text-gray-900">{student.FirstName} {student.LastName}</div>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="text-sm text-gray-600">{student.PrimaryEmail}</div>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="text-sm text-gray-600">{student.EnrollmentDate ? new Date(student.EnrollmentDate).toLocaleDateString() : 'N/A'}</div>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            {student.WelcomePackageSigned ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
+                                ✓ Signed
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
+                                ⏳ Pending
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <select
+                              value={student.CompletionStatus || 'Active'}
+                              onChange={(event) => handleStatusChange(student.EnrollmentID!, event.target.value)}
+                              className="text-sm border-gray-300 rounded-md focus:ring-primary-500 focus:border-primary-500"
+                            >
+                              <option value="Active">Active</option>
+                              <option value="Completed">Completed</option>
+                              <option value="Dropped">Dropped</option>
+                              <option value="Withdrawn">Withdrawn</option>
+                            </select>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap text-right">
+                            <div className="inline-flex items-center justify-end gap-2">
+                              {!student.WelcomePackageSigned && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSendPacketToStudent(student)}
+                                  disabled={sendingPacketStudentId === student.StudentID}
+                                  className="text-xs px-2.5 py-1 text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 transition-colors disabled:opacity-50"
+                                  title="Send personalized welcome packet"
+                                >
+                                  {sendingPacketStudentId === student.StudentID ? 'Sending...' : '✉️ Send Packet'}
+                                </button>
+                              )}
+                              <button
+                                onClick={() => handleRemoveStudent(student.EnrollmentID!)}
+                                className="text-xs px-2 py-1 text-red-600 border border-red-300 rounded hover:bg-red-50 transition-colors"
+                                title="Remove student from class"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             ) : (
               <div className="text-center py-12">
@@ -1126,14 +1497,111 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
               </div>
             )
           ) : activeTab === 'add' ? (
-            filteredStudents.length > 0 ? (
-              <>
-                <div className="flex items-center justify-between mb-3 pb-3 border-b border-gray-200">
-                  <label className="flex items-center gap-2 cursor-pointer select-none text-sm text-gray-700">
-                    <input
-                      type="checkbox"
-                      checked={filteredStudents.length > 0 && filteredStudents.every((student) => selectedStudentIds.has(student.StudentID))}
-                      onChange={(event) => {
+            <div>
+              {/* In-place quick create & enroll form */}
+              {isQuickAddOpen && (
+                <div className="mb-6 p-4 bg-primary-50/70 border border-primary-200 rounded-xl shadow-sm">
+                  <div className="flex items-center justify-between mb-3">
+                    <div className="flex items-center gap-2">
+                      <span className="p-1 bg-primary-600 text-white rounded-md text-xs font-bold">NEW</span>
+                      <h3 className="text-sm font-bold text-gray-900">Quick Add Person & Enroll In This Class</h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsQuickAddOpen(false)}
+                      className="text-gray-400 hover:text-gray-600 text-sm font-medium"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <p className="text-xs text-gray-600 mb-3">
+                    Creates the company roster record, sets up their student profile, and enrolls them into{' '}
+                    <strong className="text-gray-800">{classOffering.LevelName || 'this class'}</strong> in one step.
+                  </p>
+                  <form onSubmit={handleQuickCreateAndEnroll} className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">First Name *</label>
+                        <input
+                          type="text"
+                          required
+                          value={quickAddForm.FirstName}
+                          onChange={(e) => setQuickAddForm((prev) => ({ ...prev, FirstName: e.target.value }))}
+                          placeholder="e.g. Alex"
+                          className="w-full text-xs px-2.5 py-1.5 border border-gray-300 rounded-lg focus:ring-primary-500 focus:border-primary-500 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Last Name *</label>
+                        <input
+                          type="text"
+                          required
+                          value={quickAddForm.LastName}
+                          onChange={(e) => setQuickAddForm((prev) => ({ ...prev, LastName: e.target.value }))}
+                          placeholder="e.g. Rivera"
+                          className="w-full text-xs px-2.5 py-1.5 border border-gray-300 rounded-lg focus:ring-primary-500 focus:border-primary-500 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Email</label>
+                        <input
+                          type="email"
+                          value={quickAddForm.PrimaryEmail}
+                          onChange={(e) => setQuickAddForm((prev) => ({ ...prev, PrimaryEmail: e.target.value }))}
+                          placeholder="alex@example.com"
+                          className="w-full text-xs px-2.5 py-1.5 border border-gray-300 rounded-lg focus:ring-primary-500 focus:border-primary-500 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Phone</label>
+                        <input
+                          type="tel"
+                          value={quickAddForm.PrimaryPhone}
+                          onChange={(e) => setQuickAddForm((prev) => ({ ...prev, PrimaryPhone: e.target.value }))}
+                          placeholder="305-555-0199"
+                          className="w-full text-xs px-2.5 py-1.5 border border-gray-300 rounded-lg focus:ring-primary-500 focus:border-primary-500 bg-white"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-primary-100">
+                      <label className="inline-flex items-center gap-1.5 text-xs text-gray-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={quickAddForm.SendWelcomePacket}
+                          onChange={(e) => setQuickAddForm((prev) => ({ ...prev, SendWelcomePacket: e.target.checked }))}
+                          className="w-3.5 h-3.5 rounded text-primary-600 border-gray-300 focus:ring-primary-500"
+                        />
+                        <span>Send Welcome Packet email immediately</span>
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setIsQuickAddOpen(false)}
+                          className="px-3 py-1 text-xs text-gray-600 hover:text-gray-800"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={isSubmittingQuickAdd}
+                          className="px-4 py-1.5 text-xs font-semibold text-white bg-primary-600 rounded-lg hover:bg-primary-700 transition-colors disabled:opacity-50 flex items-center gap-1.5"
+                        >
+                          {isSubmittingQuickAdd ? 'Enrolling...' : 'Create & Enroll Now'}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                </div>
+              )}
+
+              {filteredStudents.length > 0 ? (
+                <>
+                  <div className="flex items-center justify-between mb-3 pb-3 border-b border-gray-200">
+                    <label className="flex items-center gap-2 cursor-pointer select-none text-sm text-gray-700">
+                      <input
+                        type="checkbox"
+                        checked={filteredStudents.length > 0 && filteredStudents.every((student) => selectedStudentIds.has(student.StudentID))}
+                        onChange={(event) => {
                         if (event.target.checked) {
                           setSelectedStudentIds(new Set(filteredStudents.map((student) => student.StudentID)));
                         } else {
@@ -1157,7 +1625,7 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
                       }`}
                     >
                       <StudentCard
-                        student={student}
+                        student={student as any}
                         isSelected={selectedStudentIds.has(student.StudentID)}
                         onToggle={() => toggleStudentSelection(student.StudentID)}
                       />
@@ -1167,9 +1635,32 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
               </>
             ) : (
               <div className="text-center py-12">
-                <p className="text-gray-500">{searchTerm ? 'No students found matching your search' : 'No available students to add'}</p>
+                <p className="text-gray-500 mb-4">{searchTerm ? 'No students found matching your search' : 'No available students to add'}</p>
+                {!isQuickAddOpen && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (searchTerm.includes(' ')) {
+                        const parts = searchTerm.trim().split(/\s+/);
+                        setQuickAddForm(prev => ({ ...prev, FirstName: parts[0], LastName: parts.slice(1).join(' ') }));
+                      } else if (searchTerm.includes('@')) {
+                        setQuickAddForm(prev => ({ ...prev, PrimaryEmail: searchTerm.trim() }));
+                      } else if (searchTerm.trim()) {
+                        setQuickAddForm(prev => ({ ...prev, FirstName: searchTerm.trim() }));
+                      }
+                      setIsQuickAddOpen(true);
+                    }}
+                    className="px-4 py-2 text-sm font-semibold text-white bg-primary-600 rounded-lg hover:bg-primary-700 transition-colors inline-flex items-center gap-2"
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                    </svg>
+                    + Quick Add Person & Enroll
+                  </button>
+                )}
               </div>
-            )
+            )}
+            </div>
           ) : filteredStudents.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredStudents.map((student) => (

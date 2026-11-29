@@ -254,16 +254,7 @@ function getSheet(sheetName) {
   }
 }
 
-/**
- * Serves the main HTML page - Required for Google Apps Script web apps
- * DATA SOURCE: Serves index.html file to browser
- */
-function doGet() {
-  Logger.log('doGet() called - serving index.html to user: jarrettwhite41-jmw');
-  return HtmlService.createHtmlOutputFromFile('index')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1.0');
-}
+// (Previous legacy doGet moved to unified doGet(e) at line 5948)
 
 // =============================================================================
 // CACHING & CONCURRENCY UTILITIES
@@ -700,19 +691,266 @@ function updatePersonnel(personnelData) {
 /**
  * DELETE OPERATION: Deletes person from Personnel sheet
  * DATA FLOW: PersonnelID → finds matching row → deletes entire row
+ * Supports optional forceDelete parameter to clean up dependent records across role sheets.
  * @param {number} personnelId - The PersonnelID to delete
+ * @param {boolean} forceDelete - If true, cascades deletion across role sheets
  */
-function deletePersonnel(personnelId) {
+function deletePersonnel(personnelId, forceDelete) {
   try {
-    Logger.log(`deletePersonnel() called for PersonnelID: ${personnelId}`);
+    Logger.log(`deletePersonnel() called for PersonnelID: ${personnelId}, forceDelete: ${forceDelete}`);
+    const id = Number(personnelId);
+
+    if (!forceDelete) {
+      const depCheck = getPersonnelDeletionDependencies(id);
+      if (depCheck.success && depCheck.data && !depCheck.data.canDelete) {
+        return {
+          success: false,
+          error: `Cannot delete personnel. ${depCheck.data.totalReferences} related record(s) found. Use force delete to continue.`
+        };
+      }
+    } else {
+      // Force delete: clean up dependent child records across related sheets
+      try {
+        // 1. StudentInfo and Enrollments
+        const studentInfoSheet = getSheet(SHEET_CONFIG.studentInfo);
+        const studentRows = sheetToObjects(studentInfoSheet).filter(s => s.PersonnelID == id);
+        const studentIds = studentRows.map(s => s.StudentID);
+
+        if (studentIds.length > 0) {
+          const enrollmentsSheet = getSheet(SHEET_CONFIG.studentEnrollments);
+          studentIds.forEach(sId => {
+            deleteRowsByCondition(enrollmentsSheet, 'StudentID', sId);
+          });
+          deleteRowsByCondition(studentInfoSheet, 'PersonnelID', id);
+        }
+
+        // 2. CastMemberInfo and Performances
+        const castSheet = getSheet(SHEET_CONFIG.castMemberInfo);
+        const castRows = sheetToObjects(castSheet).filter(c => c.PersonnelID == id);
+        const castIds = castRows.map(c => c.CastMemberID);
+
+        if (castIds.length > 0) {
+          const perfsSheet = getSheet(SHEET_CONFIG.showPerformances);
+          castIds.forEach(cId => {
+            deleteRowsByCondition(perfsSheet, 'CastMemberID', cId);
+          });
+          deleteRowsByCondition(castSheet, 'PersonnelID', id);
+        }
+
+        // 3. Teachers
+        const teachersSheet = getSheet(SHEET_CONFIG.teachers);
+        deleteRowsByCondition(teachersSheet, 'PersonnelID', id);
+
+        // 4. Directors
+        const directorsSheet = getSheet(SHEET_CONFIG.directors);
+        deleteRowsByCondition(directorsSheet, 'PersonnelID', id);
+
+        // 5. Bartenders
+        const bartendersSheet = getSheet(SHEET_CONFIG.bartenders);
+        deleteRowsByCondition(bartendersSheet, 'PersonnelID', id);
+
+        // 6. Crew Duties
+        const crewSheet = getSheet(SHEET_CONFIG.crewDuties);
+        deleteRowsByCondition(crewSheet, 'PersonnelID', id);
+      } catch (cascadeErr) {
+        Logger.log(`Warning during force delete cleanup for PersonnelID ${id}: ${cascadeErr.toString()}`);
+      }
+    }
+
     const sheet = getSheet(SHEET_CONFIG.personnel);
-    const result = deleteRow(sheet, personnelId, 0);
+    const result = deleteRow(sheet, id, 0);
     
     Logger.log(`Personnel deletion result: ${result ? 'SUCCESS' : 'FAILED - ID not found'}`);
-    return { success: result, data: null, message: result ? 'Personnel deleted successfully' : 'Personnel ID not found' };
+    return { success: result, data: { deleted: result }, message: result ? 'Personnel deleted successfully' : 'Personnel ID not found' };
   } catch (error) {
     Logger.log(`ERROR in deletePersonnel(): ${error.toString()}`);
     return { success: false, data: null, error: error.toString() };
+  }
+}
+
+/**
+ * READ OPERATION: Checks dependent records across all sheets for a given PersonnelID.
+ * Used by PersonnelDirectory before showing the delete confirmation / force-delete modal.
+ * @param {number} personnelId - The PersonnelID to check
+ * @returns {Object} { success, data: PersonnelDeletionDependencies }
+ */
+function getPersonnelDeletionDependencies(personnelId) {
+  try {
+    const id = Number(personnelId);
+    Logger.log(`=== getPersonnelDeletionDependencies(${id}) called ===`);
+
+    let castCount = 0;
+    let studentCount = 0;
+    let studentEnrollmentCount = 0;
+    let teacherCount = 0;
+    let directorCount = 0;
+    let showPerformanceCount = 0;
+    let crewDutyCount = 0;
+    let bartenderCount = 0;
+    let workshopRegistrationCount = 0;
+
+    // Check CastMemberInfo
+    try {
+      const castSheet = getSheet(SHEET_CONFIG.castMemberInfo);
+      const castRows = sheetToObjects(castSheet).filter(c => c.PersonnelID == id);
+      castCount = castRows.length;
+
+      if (castRows.length > 0) {
+        const castIds = new Set(castRows.map(c => c.CastMemberID));
+        const perfsSheet = getSheet(SHEET_CONFIG.showPerformances);
+        const perfs = sheetToObjects(perfsSheet).filter(p => castIds.has(p.CastMemberID) || p.PersonnelID == id);
+        showPerformanceCount = perfs.length;
+      }
+    } catch (e) {
+      Logger.log(`Could not check cast dependencies: ${e.toString()}`);
+    }
+
+    // Check StudentInfo and StudentEnrollments
+    try {
+      const studentSheet = getSheet(SHEET_CONFIG.studentInfo);
+      const studentRows = sheetToObjects(studentSheet).filter(s => s.PersonnelID == id);
+      studentCount = studentRows.length;
+
+      if (studentRows.length > 0) {
+        const studentIds = new Set(studentRows.map(s => s.StudentID));
+        const enrollmentsSheet = getSheet(SHEET_CONFIG.studentEnrollments);
+        const enrollments = sheetToObjects(enrollmentsSheet).filter(e => studentIds.has(e.StudentID));
+        studentEnrollmentCount = enrollments.length;
+      }
+    } catch (e) {
+      Logger.log(`Could not check student dependencies: ${e.toString()}`);
+    }
+
+    // Check Teachers
+    try {
+      const teachersSheet = getSheet(SHEET_CONFIG.teachers);
+      teacherCount = sheetToObjects(teachersSheet).filter(t => t.PersonnelID == id).length;
+    } catch (e) {
+      Logger.log(`Could not check teacher dependencies: ${e.toString()}`);
+    }
+
+    // Check Directors
+    try {
+      const directorsSheet = getSheet(SHEET_CONFIG.directors);
+      directorCount = sheetToObjects(directorsSheet).filter(d => d.PersonnelID == id).length;
+    } catch (e) {
+      Logger.log(`Could not check director dependencies: ${e.toString()}`);
+    }
+
+    // Check Crew Duties
+    try {
+      const crewSheet = getSheet(SHEET_CONFIG.crewDuties);
+      crewDutyCount = sheetToObjects(crewSheet).filter(cd => cd.PersonnelID == id).length;
+    } catch (e) {
+      Logger.log(`Could not check crew dependencies: ${e.toString()}`);
+    }
+
+    // Check Bartenders
+    try {
+      const bartendersSheet = getSheet(SHEET_CONFIG.bartenders);
+      bartenderCount = sheetToObjects(bartendersSheet).filter(b => b.PersonnelID == id).length;
+    } catch (e) {
+      Logger.log(`Could not check bartender dependencies: ${e.toString()}`);
+    }
+
+    const references = {
+      castMember: castCount,
+      studentProfile: studentCount,
+      teacherRole: teacherCount,
+      directorRole: directorCount,
+      showPerformances: showPerformanceCount,
+      crewDuties: crewDutyCount,
+      bartenderAssignments: bartenderCount,
+      workshopRegistrations: workshopRegistrationCount,
+      studentEnrollments: studentEnrollmentCount
+    };
+
+    const totalReferences = Object.values(references).reduce((sum, val) => sum + val, 0);
+
+    return {
+      success: true,
+      data: {
+        canDelete: totalReferences === 0,
+        totalReferences: totalReferences,
+        references: references
+      }
+    };
+  } catch (error) {
+    Logger.log(`ERROR in getPersonnelDeletionDependencies(): ${error.toString()}`);
+    return { success: false, error: error.toString() };
+  }
+}
+
+/**
+ * UPDATE OPERATION: Inactivates a person in the Personnel sheet.
+ * Sets the 'Active' or 'IsActive' column to false.
+ * @param {number} personnelId - The PersonnelID to inactivate
+ */
+function inactivatePersonnel(personnelId) {
+  try {
+    const id = Number(personnelId);
+    Logger.log(`inactivatePersonnel() called for PersonnelID: ${id}`);
+    const sheet = getSheet(SHEET_CONFIG.personnel);
+    const data = sheet.getDataRange().getValues();
+    const headers = data[0];
+    
+    let activeColIndex = headers.indexOf('IsActive');
+    if (activeColIndex === -1) activeColIndex = headers.indexOf('Active');
+    
+    // If neither exists, add IsActive header
+    if (activeColIndex === -1) {
+      activeColIndex = headers.length;
+      sheet.getRange(1, activeColIndex + 1).setValue('IsActive');
+    }
+
+    const rowIndex = data.findIndex((row, idx) => idx > 0 && row[0] == id);
+    if (rowIndex < 1) {
+      return { success: false, error: 'Personnel ID not found' };
+    }
+
+    sheet.getRange(rowIndex + 1, activeColIndex + 1).setValue(false);
+    invalidateCacheForSheet(SHEET_CONFIG.personnel);
+
+    return { success: true, data: { inactivated: true } };
+  } catch (error) {
+    Logger.log(`ERROR in inactivatePersonnel(): ${error.toString()}`);
+    return { success: false, error: error.toString() };
+  }
+}
+
+/**
+ * UPDATE OPERATION: Reactivates a person in the Personnel sheet.
+ * Sets the 'Active' or 'IsActive' column to true.
+ * @param {number} personnelId - The PersonnelID to reactivate
+ */
+function reactivatePersonnel(personnelId) {
+  try {
+    const id = Number(personnelId);
+    Logger.log(`reactivatePersonnel() called for PersonnelID: ${id}`);
+    const sheet = getSheet(SHEET_CONFIG.personnel);
+    const data = sheet.getDataRange().getValues();
+    const headers = data[0];
+    
+    let activeColIndex = headers.indexOf('IsActive');
+    if (activeColIndex === -1) activeColIndex = headers.indexOf('Active');
+
+    if (activeColIndex === -1) {
+      activeColIndex = headers.length;
+      sheet.getRange(1, activeColIndex + 1).setValue('IsActive');
+    }
+
+    const rowIndex = data.findIndex((row, idx) => idx > 0 && row[0] == id);
+    if (rowIndex < 1) {
+      return { success: false, error: 'Personnel ID not found' };
+    }
+
+    sheet.getRange(rowIndex + 1, activeColIndex + 1).setValue(true);
+    invalidateCacheForSheet(SHEET_CONFIG.personnel);
+
+    return { success: true, data: { reactivated: true } };
+  } catch (error) {
+    Logger.log(`ERROR in reactivatePersonnel(): ${error.toString()}`);
+    return { success: false, error: error.toString() };
   }
 }
 
@@ -3841,26 +4079,44 @@ function getActiveClassOfferings() {
 /**
  * CREATE OPERATION: Enrolls a single student in a class
  * DATA FLOW: Creates new row in StudentEnrollments sheet
- * @param {number} studentId - PersonnelID of the student
- * @param {number} offeringId - OfferingID of the class
+ * Resilient to argument order: accepts either (offeringId, studentId/personnelId) or (personnelId/studentId, offeringId).
+ * @param {number} arg1 - offeringId OR personnelId/studentId
+ * @param {number} arg2 - studentId/personnelId OR offeringId
  */
-function enrollStudent(personnelId, offeringId) {
+function enrollStudent(arg1, arg2) {
   try {
-    Logger.log(`=== enrollStudent(personnelId: ${personnelId}, offeringId: ${offeringId}) called ===`);
-    Logger.log(`PersonnelID type: ${typeof personnelId}, OfferingID type: ${typeof offeringId}`);
+    Logger.log(`=== enrollStudent(arg1: ${arg1}, arg2: ${arg2}) called ===`);
     
-    // Get or create StudentInfo record for this person
-  const studentInfoSheet = getSheet(SHEET_CONFIG.studentInfo);
-  Logger.log(`Got StudentInfo sheet: ${studentInfoSheet.getName()}`);
+    // Resolve arguments: frontend calls gasService.enrollStudent(offeringId, studentId)
+    // Legacy internal calls or bulkEnrollStudents may call enrollStudent(personnelId, offeringId)
+    const offeringsSheet = getSheet(SHEET_CONFIG.classOfferings);
+    const allOfferings = sheetToObjects(offeringsSheet);
     
-  const allStudentInfo = sheetToObjects(studentInfoSheet);
-  Logger.log(`Found ${allStudentInfo.length} total student info records`);
+    let offeringId, personOrStudentId;
+    if (allOfferings.some(o => o.OfferingID == arg1)) {
+      offeringId = Number(arg1);
+      personOrStudentId = Number(arg2);
+    } else {
+      personOrStudentId = Number(arg1);
+      offeringId = Number(arg2);
+    }
     
-    let studentInfo = allStudentInfo.find(si => si.PersonnelID == personnelId);
+    Logger.log(`Resolved parameters: offeringId=${offeringId}, personOrStudentId=${personOrStudentId}`);
+    
+    // Get or create StudentInfo record for this person/student
+    const studentInfoSheet = getSheet(SHEET_CONFIG.studentInfo);
+    Logger.log(`Got StudentInfo sheet: ${studentInfoSheet.getName()}`);
+    
+    const allStudentInfo = sheetToObjects(studentInfoSheet);
+    Logger.log(`Found ${allStudentInfo.length} total student info records`);
+    
+    // Check if the passed ID matches an existing StudentID or PersonnelID
+    let studentInfo = allStudentInfo.find(si => si.StudentID == personOrStudentId || si.PersonnelID == personOrStudentId);
     let studentId;
     
     if (!studentInfo) {
-      // Person is not in StudentInfo table yet - create a record
+      // Person is not in StudentInfo table yet - treat as PersonnelID and create record
+      const personnelId = personOrStudentId;
       Logger.log(`PersonnelID ${personnelId} not found in StudentInfo - creating new student record`);
       
       const newStudentData = {
@@ -3875,7 +4131,7 @@ function enrollStudent(personnelId, offeringId) {
       Logger.log(`Created new student record with StudentID: ${studentId}`);
     } else {
       studentId = studentInfo.StudentID;
-      Logger.log(`Found existing StudentID: ${studentId} for PersonnelID: ${personnelId}`);
+      Logger.log(`Found existing StudentID: ${studentId} for person/student ID: ${personOrStudentId}`);
     }
     
     // Check if student is already enrolled in this class
@@ -3960,7 +4216,7 @@ function getEnrolledStudents(offeringId) {
     const enrollmentsSheet = getSheet(SHEET_CONFIG.studentEnrollments);
     const allEnrollments = sheetToObjects(enrollmentsSheet);
     
-    const studentInfoSheet = getSheet(SHEET_CONFIG.studentInformation);
+    const studentInfoSheet = getSheet(SHEET_CONFIG.studentInfo);
     const allStudentInfo = sheetToObjects(studentInfoSheet);
     
     const personnelSheet = getSheet(SHEET_CONFIG.personnel);
@@ -5476,4 +5732,908 @@ function updateStudentLevel(studentId, levelId) {
   } catch (error) {
     return { success: false, error: error.toString() };
   }
+}
+
+// =============================================================================
+// WELCOME PACKAGE AUTOMATION FUNCTIONS
+// Master Template: Google Doc ID 1B_XbBI1iDgKTq3B9qoe03fpf-wSjsG84_PLkLsCNEfg
+// =============================================================================
+
+var WELCOME_PACKAGE_TEMPLATE_ID = '1B_XbBI1iDgKTq3B9qoe03fpf-wSjsG84_PLkLsCNEfg';
+var WELCOME_PACKAGE_DEFAULT_FOLDER_NAME = 'JTF Student Welcome Packets';
+
+/**
+ * Ensures or creates a Google Drive folder hierarchy for storing personalized student packets.
+ * Supports root folder or custom destination folder by ID or name, with optional class subfolder.
+ *
+ * @param {Object} options - { parentFolderId?: string, folderName?: string, className?: string }
+ * @returns {Folder} Drive Folder instance where packets should be stored
+ */
+function getOrCreateWelcomePackageFolder_(options) {
+  options = options || {};
+
+  // 1. Determine root or base parent folder
+  var baseFolder = null;
+  if (options.parentFolderId && String(options.parentFolderId).trim() !== '') {
+    try {
+      baseFolder = DriveApp.getFolderById(String(options.parentFolderId).trim());
+    } catch (e) {
+      Logger.log('Warning: parentFolderId invalid or inaccessible, falling back to root. Error: ' + e.toString());
+    }
+  }
+
+  // 2. Resolve or create primary folder (e.g., 'JTF Student Welcome Packets' or user-configured folderName)
+  var primaryFolderName = options.folderName && String(options.folderName).trim() !== ''
+    ? String(options.folderName).trim()
+    : WELCOME_PACKAGE_DEFAULT_FOLDER_NAME;
+
+  var targetFolder = null;
+  var searchScope = baseFolder ? baseFolder.getFoldersByName(primaryFolderName) : DriveApp.getFoldersByName(primaryFolderName);
+
+  if (searchScope.hasNext()) {
+    targetFolder = searchScope.next();
+  } else {
+    targetFolder = baseFolder ? baseFolder.createFolder(primaryFolderName) : DriveApp.createFolder(primaryFolderName);
+  }
+
+  // 3. If a class name or cycle is specified, organize into a class-specific subfolder
+  if (options.className && String(options.className).trim() !== '') {
+    var subfolderName = String(options.className).trim();
+    // Sanitize slashes or invalid folder characters
+    subfolderName = subfolderName.replace(/[\\/:*?"<>|]/g, '-').trim();
+
+    var subfolderSearch = targetFolder.getFoldersByName(subfolderName);
+    if (subfolderSearch.hasNext()) {
+      targetFolder = subfolderSearch.next();
+    } else {
+      targetFolder = targetFolder.createFolder(subfolderName);
+    }
+  }
+
+  return targetFolder;
+}
+
+/**
+ * Automates cloning, personalizing, and emailing the JTF Student Welcome Packet.
+ * 
+ * Replaces Page 1 and Page 6 placeholder lines:
+ * - Page 1 header: "NAME: ____________________" -> "NAME: [Student Name]"
+ * - Page 6 printed name: "Student Printed Name: ____________________________" -> "Student Printed Name: [Student Name]"
+ * - Page 6 date: "Date: ___________________________________________" -> "Date: [Formatted Date]"
+ * 
+ * @param {Object} params - { studentId, studentName, studentEmail, className, parentFolderId, folderName, notes }
+ * @returns {Object} { success: boolean, docUrl?: string, docId?: string, folderName?: string, error?: string }
+ */
+function generateAndSendWelcomePacket(params) {
+  try {
+    Logger.log('=== generateAndSendWelcomePacket() called ===');
+    Logger.log('Params: ' + JSON.stringify(params));
+
+    if (!params || !params.studentEmail || !params.studentName) {
+      return { success: false, error: 'Student name and email are required to send welcome package.' };
+    }
+
+    var studentName = String(params.studentName).trim();
+    var studentEmail = String(params.studentEmail).trim();
+    var className = params.className ? String(params.className).trim() : 'Just The Funny Classes';
+    var todayStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'MMMM d, yyyy');
+
+    // 1. Locate template
+    var templateFile = DriveApp.getFileById(WELCOME_PACKAGE_TEMPLATE_ID);
+    if (!templateFile) {
+      return { success: false, error: 'Welcome package template Google Doc not found.' };
+    }
+
+    // 2. Clone into designated Drive Folder (handles custom folder name, custom Drive ID, & class subfolder)
+    var destFolder = getOrCreateWelcomePackageFolder_({
+      parentFolderId: params.parentFolderId,
+      folderName: params.folderName,
+      className: className
+    });
+
+    var newDocTitle = 'JTF Student Welcome Packet - ' + studentName + (className ? ' (' + className + ')' : '');
+    var clonedFile = templateFile.makeCopy(newDocTitle, destFolder);
+    var clonedDocId = clonedFile.getId();
+
+    // 3. Open cloned doc and populate personal information
+    var doc = DocumentApp.openById(clonedDocId);
+    var body = doc.getBody();
+
+    // Section 7 / Acknowledgment Page
+    body.replaceText('Participant Name \\(Printed\\):.*', 'Participant Name (Printed): ' + studentName);
+
+    // Fallbacks for any other variations or page 1 headers
+    body.replaceText('NAME:\\s*_{3,}', 'NAME: ' + studentName);
+    body.replaceText('Student Printed Name:\\s*_{3,}', 'Student Printed Name: ' + studentName);
+
+    doc.saveAndClose();
+
+    // Allow student viewing / comment access
+    clonedFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    var docUrl = clonedFile.getUrl();
+
+    // 4. Build Digital Signing URL hosted on this Apps Script Web App
+    var scriptUrl = ScriptApp.getService().getUrl() || 'https://script.google.com/macros/s/AKfycbxwf02HsNjxgkmvsJb5hCmu3q5lEDQv4vZNkHyuO1WT_BDM1tclUab8tHvTmWHteUfT0g/exec';
+    var signUrl = scriptUrl + 
+      '?docId=' + encodeURIComponent(clonedDocId) + 
+      '&studentId=' + encodeURIComponent(params.studentId || '') + 
+      '&studentName=' + encodeURIComponent(studentName) + 
+      '&className=' + encodeURIComponent(className);
+
+    // 5. Send email with 1-click digital sign button
+    var emailSubject = 'Welcome to Just The Funny! - Please Review & Sign Your Welcome Packet (' + studentName + ')';
+    var emailBody = 
+      'Hi ' + studentName + ',\n\n' +
+      'Welcome to Just The Funny! We are thrilled to have you joining us for ' + className + '.\n\n' +
+      'Please review and digitally sign your Student Welcome Packet at the link below:\n' +
+      signUrl + '\n\n' +
+      'You can also view your Google Doc copy directly here:\n' +
+      docUrl + '\n\n' +
+      'This packet covers essential class information, theater policies, attendance guidelines, and code of conduct.\n\n' +
+      'Best regards,\n' +
+      'Just The Funny Education Team\n' +
+      'classes@justthefunny.com';
+
+    var emailHtml = 
+      '<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; padding: 24px;">' +
+        '<div style="background-color: #0f172a; padding: 16px; border-radius: 6px; text-align: center; margin-bottom: 20px;">' +
+          '<h1 style="color: #f8fafc; margin: 0; font-size: 20px; letter-spacing: 0.5px;">JUST THE FUNNY IMPROV & THEATER</h1>' +
+          '<p style="color: #94a3b8; margin: 4px 0 0 0; font-size: 13px;">Student Welcome Package & Code of Conduct</p>' +
+        '</div>' +
+        '<p style="font-size: 15px;">Hi <strong>' + studentName + '</strong>,</p>' +
+        '<p style="font-size: 14px;">Welcome to Just The Funny! We are excited to have you joining us for <strong>' + className + '</strong>.</p>' +
+        '<p style="font-size: 14px;">Please review your packet and provide your digital signature below before classes begin. It takes less than a minute:</p>' +
+        '<div style="text-align: center; margin: 28px 0;">' +
+          '<a href="' + signUrl + '" target="_blank" style="background-color: #16a34a; color: #ffffff; padding: 14px 28px; text-decoration: none; font-weight: bold; font-size: 15px; border-radius: 6px; display: inline-block; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">' +
+            '✍️ Review & Sign Welcome Packet' +
+          '</a>' +
+        '</div>' +
+        '<p style="font-size: 12px; color: #64748b; text-align: center;">You can also view your doc directly: <a href="' + docUrl + '" style="color: #2563eb;">' + docUrl + '</a></p>' +
+        '<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />' +
+        '<p style="font-size: 13px; color: #475569;">Questions? Reply directly to this email or reach us at <a href="mailto:classes@justthefunny.com" style="color: #2563eb;">classes@justthefunny.com</a>.</p>' +
+        '<p style="font-size: 13px; color: #0f172a; margin-top: 16px;"><strong>Just The Funny Training Center</strong></p>' +
+      '</div>';
+
+    var emailOptions = {
+      htmlBody: emailHtml,
+      name: 'Just The Funny Training Center',
+      replyTo: 'classes@justthefunny.com'
+    };
+
+    // Check if classes@justthefunny.com is configured as a Send-As alias
+    try {
+      var aliases = GmailApp.getAliases();
+      if (aliases.indexOf('classes@justthefunny.com') !== -1) {
+        emailOptions.from = 'classes@justthefunny.com';
+      }
+    } catch (aliasErr) {
+      Logger.log('Could not check aliases: ' + aliasErr.toString());
+    }
+
+    GmailApp.sendEmail(studentEmail, emailSubject, emailBody, emailOptions);
+
+    Logger.log('Welcome packet successfully generated and sent to: ' + studentEmail);
+
+    return {
+      success: true,
+      docId: clonedDocId,
+      docUrl: docUrl,
+      signUrl: signUrl,
+      studentId: params.studentId
+    };
+  } catch (error) {
+    Logger.log('ERROR in generateAndSendWelcomePacket(): ' + error.toString());
+    return { success: false, error: error.toString() };
+  }
+}
+
+/**
+ * Signs the student's Google Doc on Page 5 (Acknowledgment section) with their digital signature,
+ * printed name, date, emergency contact details, and optional drawn signature image.
+ *
+ * It removes any empty inline drawing shapes, stamps the text and certificate block with the signature,
+ * and automatically converts and saves a permanent SIGNED PDF in the student's Google Drive folder.
+ * 
+ * @param {string} docId - The Google Doc ID
+ * @param {string} signatureName - The student's signature text
+ * @param {string} emergencyContactName - Emergency contact person's name
+ * @param {string} emergencyContactPhone - Emergency contact phone number
+ * @param {string|number} studentId - Optional student ID to update Supabase directly if configured
+ * @param {string} signatureImageBase64 - Optional Base64 PNG data URL of drawn signature
+ * @returns {Object} { success: boolean, signedAt?: string, pdfUrl?: string, pdfId?: string, error?: string }
+ */
+function recordStudentSignature(docId, signatureName, emergencyContactName, emergencyContactPhone, studentId, signatureImageBase64) {
+  try {
+    var doc = DocumentApp.openById(docId);
+    var body = doc.getBody();
+    var signedDateStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'MMMM d, yyyy');
+    var sigText = String(signatureName || '').trim();
+    var emName = String(emergencyContactName || '').trim();
+    var emPhone = String(emergencyContactPhone || '').trim();
+
+    // Prepare optional drawn signature image blob
+    var signatureBlob = null;
+    if (signatureImageBase64 && signatureImageBase64.indexOf('base64,') !== -1) {
+      try {
+        var base64Data = signatureImageBase64.split('base64,')[1];
+        var decodedBytes = Utilities.base64Decode(base64Data);
+        signatureBlob = Utilities.newBlob(decodedBytes, 'image/png', 'signature.png');
+      } catch (imgErr) {
+        Logger.log('Could not decode signature image: ' + imgErr.toString());
+      }
+    }
+
+    // 1. Remove all empty INLINE_DRAWING shapes from paragraphs in the acknowledgment block
+    var numChildren = body.getNumChildren();
+    for (var i = 0; i < numChildren; i++) {
+      var child = body.getChild(i);
+      if (child.getType() === DocumentApp.ElementType.PARAGRAPH) {
+        var p = child.asParagraph();
+        var pText = p.getText();
+        if (pText.indexOf('Participant Name') !== -1 || 
+            pText.indexOf('Participant Signature') !== -1 || 
+            pText.indexOf('Emergency Contact') !== -1) {
+          
+          for (var c = p.getNumChildren() - 1; c >= 0; c--) {
+            var grandChild = p.getChild(c);
+            if (grandChild.getType() === DocumentApp.ElementType.INLINE_DRAWING) {
+              grandChild.removeFromParent();
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Replace the acknowledgment lines with clean, styled stamped text
+    var paragraphs = body.getParagraphs();
+    var ackIndex = -1;
+
+    for (var j = 0; j < paragraphs.length; j++) {
+      var pObj = paragraphs[j];
+      var raw = pObj.getText();
+
+      if (raw.indexOf('Participant Name (Printed)') !== -1) {
+        ackIndex = body.getChildIndex(pObj);
+        pObj.setText('Participant Name (Printed):  ' + sigText);
+        pObj.setBold(false);
+        var pTextObj = pObj.editAsText();
+        pTextObj.setBold(0, 26, true);
+      } else if (raw.indexOf('Participant Signature:') !== -1) {
+        pObj.setText('Participant Signature:  ✍️ [DIGITALLY SIGNED] ' + sigText + '      Date: ' + signedDateStr);
+        pObj.setBold(false);
+        var pSigText = pObj.editAsText();
+        pSigText.setBold(0, 22, true);
+        var dateIdx = pObj.getText().indexOf('Date:');
+        if (dateIdx !== -1) {
+          pSigText.setBold(dateIdx, dateIdx + 4, true);
+        }
+      } else if (raw.indexOf('Emergency Contact Name:') !== -1) {
+        pObj.setText('Emergency Contact Name:  ' + (emName || 'N/A'));
+        pObj.setBold(false);
+        pObj.editAsText().setBold(0, 23, true);
+      } else if (raw.indexOf('Emergency Contact Phone Number:') !== -1) {
+        var noticeIdx = raw.indexOf('Please sign this Waiver');
+        var trailingNotice = noticeIdx !== -1 ? '\n\n' + raw.substring(noticeIdx).trim() : '';
+        pObj.setText('Emergency Contact Phone Number:  ' + (emPhone || 'N/A') + trailingNotice);
+        pObj.setBold(false);
+        pObj.editAsText().setBold(0, 31, true);
+      }
+    }
+
+    // 3. Official Certificate Table insertion
+    var foundAcknowledgment = false;
+    for (var k = 0; k < paragraphs.length; k++) {
+      if (paragraphs[k].getText().indexOf('7. Acknowledgment') !== -1) {
+        foundAcknowledgment = true;
+        break;
+      }
+    }
+
+    if (foundAcknowledgment) {
+      var tables = body.getTables();
+      var certTableExists = false;
+      for (var t = 0; t < tables.length; t++) {
+        if (tables[t].getText().indexOf('DIGITAL SIGNATURE & EMERGENCY CONTACT CERTIFICATE') !== -1) {
+          certTableExists = true;
+          break;
+        }
+      }
+
+      if (!certTableExists) {
+        var certRows = [
+          ['JTF DIGITAL SIGNATURE & EMERGENCY CONTACT CERTIFICATE', ''],
+          ['Participant Name (Printed):', sigText],
+          ['Digital Signature:', '✍️ [DIGITALLY SIGNED] ' + sigText],
+          ['Date Signed:', signedDateStr],
+          ['Emergency Contact Name:', emName || 'N/A'],
+          ['Emergency Contact Phone:', emPhone || 'N/A'],
+          ['Status:', 'VERIFIED & LEGALLY BINDING (JTF Student Portal)']
+        ];
+
+        var table;
+        if (ackIndex !== -1 && (ackIndex + 1) <= body.getNumChildren()) {
+          table = body.insertTable(ackIndex + 1, certRows);
+        } else {
+          table = body.appendTable(certRows);
+        }
+        table.setBorderColor('#334155');
+        table.setBorderWidth(1.5);
+
+        // Header row
+        var headerRow = table.getRow(0);
+        headerRow.getCell(0).setBackgroundColor('#0f172a');
+        headerRow.getCell(0).editAsText().setForegroundColor('#ffffff').setBold(true).setFontSize(11);
+        headerRow.getCell(1).setBackgroundColor('#0f172a');
+
+        // Data rows
+        for (var r = 1; r < certRows.length; r++) {
+          var row = table.getRow(r);
+          var labelCell = row.getCell(0);
+          var valCell = row.getCell(1);
+
+          labelCell.setBackgroundColor('#f8fafc');
+          labelCell.editAsText().setBold(true).setFontSize(10).setForegroundColor('#1e293b');
+          labelCell.setWidth(180);
+
+          valCell.setBackgroundColor('#ffffff');
+          valCell.editAsText().setFontSize(10).setForegroundColor('#0f172a');
+          if (r === 2) {
+            valCell.editAsText().setBold(true).setForegroundColor('#15803d');
+            // If student drew or generated their signature, attach the image right into the certificate row
+            if (signatureBlob) {
+              try {
+                var sigImg = valCell.appendInlineImage(signatureBlob);
+                sigImg.setWidth(150);
+                sigImg.setHeight(42);
+              } catch (eImg) {
+                Logger.log('Could not append signature image to cell: ' + eImg.toString());
+              }
+            }
+          } else if (r === certRows.length - 1) {
+            valCell.editAsText().setBold(true).setForegroundColor('#1e40af');
+          }
+        }
+      }
+    }
+
+    // Clean up any remaining legacy placeholders
+    body.replaceText('\\*\\s*Date:', 'Date:');
+    body.replaceText('\\[Student Signature\\]', '[DIGITALLY SIGNED] ' + sigText);
+    body.replaceText('\\[Student Name\\]', sigText);
+    body.replaceText('\\[Date\\]', signedDateStr);
+
+    doc.saveAndClose();
+
+    // 4. Generate finalized, sealed PDF and store in the student's class Google Drive folder
+    var pdfUrl = '';
+    var pdfId = '';
+    try {
+      var docFile = DriveApp.getFileById(docId);
+      var safeName = sigText.replace(/[^a-zA-Z0-9]/g, '_') || 'Student';
+      var pdfBlob = docFile.getAs('application/pdf');
+      pdfBlob.setName('Signed_Welcome_Packet_' + safeName + '.pdf');
+
+      var parentFolder = docFile.getParents().hasNext() ? docFile.getParents().next() : DriveApp.getRootFolder();
+      var pdfFile = parentFolder.createFile(pdfBlob);
+      pdfFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      pdfUrl = pdfFile.getUrl();
+      pdfId = pdfFile.getId();
+    } catch (pdfErr) {
+      Logger.log('PDF generation note: ' + pdfErr.toString());
+    }
+
+    // 5. Direct Supabase status sync
+    if (studentId) {
+      try {
+        updateSupabaseSignedStatus_(studentId, emName, emPhone);
+      } catch (subErr) {
+        Logger.log('Note: Supabase direct update from GAS skipped/errored: ' + subErr.toString());
+      }
+    }
+
+    // 6. Send email notification to classes@justthefunny.com
+    try {
+      sendSignedNotificationEmail_({
+        studentName: sigText,
+        emergencyContactName: emName,
+        emergencyContactPhone: emPhone,
+        signedDateStr: signedDateStr,
+        docUrl: 'https://docs.google.com/document/d/' + docId + '/edit',
+        pdfUrl: pdfUrl,
+        pdfBlob: pdfBlob
+      });
+    } catch (notifErr) {
+      Logger.log('Notification email note: ' + notifErr.toString());
+    }
+
+    return { 
+      success: true, 
+      signedAt: new Date().toISOString(),
+      docUrl: 'https://docs.google.com/document/d/' + docId + '/edit',
+      pdfUrl: pdfUrl,
+      pdfId: pdfId
+    };
+  } catch (e) {
+    Logger.log('Error stamping signature into doc: ' + e.toString());
+    return { success: false, error: e.toString() };
+  }
+}
+
+/**
+ * Sends an email notification to classes@justthefunny.com when a student digitally signs their packet.
+ * Attaches the signed PDF if available.
+ */
+function sendSignedNotificationEmail_(info) {
+  var notifyTo = 'classes@justthefunny.com';
+  var subject = 'Signed Welcome Packet: ' + (info.studentName || 'Student');
+  
+  var plainBody = 
+    'Student Signed Welcome Packet Notification\n\n' +
+    'Student: ' + (info.studentName || 'N/A') + '\n' +
+    'Date Signed: ' + (info.signedDateStr || 'Today') + '\n' +
+    'Emergency Contact: ' + (info.emergencyContactName || 'N/A') + ' (' + (info.emergencyContactPhone || 'N/A') + ')\n\n' +
+    (info.pdfUrl ? 'Signed PDF: ' + info.pdfUrl + '\n' : '') +
+    'Google Doc: ' + (info.docUrl || 'N/A');
+
+  var htmlBody = 
+    '<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; padding: 24px;">' +
+      '<div style="background-color: #16a34a; padding: 14px; border-radius: 6px; text-align: center; margin-bottom: 20px;">' +
+        '<h2 style="color: #ffffff; margin: 0; font-size: 18px;">Student Welcome Packet Signed</h2>' +
+      '</div>' +
+      '<p style="font-size: 15px;"><strong>' + (info.studentName || 'Student') + '</strong> has reviewed and digitally signed their Student Welcome Packet.</p>' +
+      '<div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 16px; margin: 16px 0; font-size: 14px;">' +
+        '<div style="margin-bottom: 8px;"><strong>Student Name:</strong> ' + (info.studentName || 'N/A') + '</div>' +
+        '<div style="margin-bottom: 8px;"><strong>Date Signed:</strong> ' + (info.signedDateStr || 'Today') + '</div>' +
+        '<div style="margin-bottom: 8px;"><strong>Emergency Contact:</strong> ' + (info.emergencyContactName || 'N/A') + '</div>' +
+        '<div><strong>Emergency Phone:</strong> ' + (info.emergencyContactPhone || 'N/A') + '</div>' +
+      '</div>' +
+      '<div style="margin: 20px 0; display: flex; gap: 12px;">' +
+        (info.pdfUrl ? '<a href="' + info.pdfUrl + '" target="_blank" style="background-color: #2563eb; color: #ffffff; padding: 10px 18px; text-decoration: none; font-weight: bold; font-size: 13px; border-radius: 6px; display: inline-block;">📄 View Official Signed PDF</a> ' : '') +
+        '<a href="' + info.docUrl + '" target="_blank" style="background-color: #ffffff; color: #334155; padding: 10px 18px; text-decoration: none; font-weight: bold; font-size: 13px; border-radius: 6px; border: 1px solid #cbd5e1; display: inline-block;">📝 Open Google Doc</a>' +
+      '</div>' +
+      '<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />' +
+      '<p style="font-size: 12px; color: #64748b; margin: 0;">Automated notification from JTF Operations Portal.</p>' +
+    '</div>';
+
+  var options = {
+    htmlBody: htmlBody,
+    name: 'JTF Operations Portal'
+  };
+
+  if (info.pdfBlob) {
+    try {
+      options.attachments = [info.pdfBlob];
+    } catch (attErr) {
+      Logger.log('Attachment error: ' + attErr.toString());
+    }
+  }
+
+  // Use classes@justthefunny.com alias if available
+  try {
+    var aliases = GmailApp.getAliases();
+    if (aliases.indexOf('classes@justthefunny.com') !== -1) {
+      options.from = 'classes@justthefunny.com';
+    }
+  } catch (aliasErr) {
+    Logger.log('Alias check error: ' + aliasErr.toString());
+  }
+
+  GmailApp.sendEmail(notifyTo, subject, plainBody, options);
+  Logger.log('Signed notification email sent to: ' + notifyTo);
+}
+
+/**
+ * Optional helper to update Supabase student_info table directly from Apps Script
+ */
+function updateSupabaseSignedStatus_(studentId, emergencyName, emergencyPhone) {
+  var props = PropertiesService.getScriptProperties();
+  var supabaseUrl = props.getProperty('SUPABASE_URL') || 'https://xemylkmykmykuzqikfvv.supabase.co';
+  var supabaseAnonKey = props.getProperty('SUPABASE_ANON_KEY') || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InhlbXlsa215a215a3V6cWlrZnZ2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NDI4Mjg3ODIsImV4cCI6MjA1ODQwNDc4Mn0.gL_v2eN8HqYkQ7fFk6q5p_Z_qT9rS0uV1wXyZ3aBcDe';
+
+  var numId = parseInt(studentId, 10);
+  if (isNaN(numId)) return;
+
+  var endpoint = supabaseUrl + '/rest/v1/student_info?student_id=eq.' + numId;
+  var payload = {
+    welcome_package_signed: true,
+    welcome_package_signed_at: new Date().toISOString(),
+    emergency_contact_name: emergencyName || null,
+    emergency_contact_phone: emergencyPhone || null,
+    updated_at: new Date().toISOString()
+  };
+
+  var options = {
+    method: 'patch',
+    contentType: 'application/json',
+    headers: {
+      'apikey': supabaseAnonKey,
+      'Authorization': 'Bearer ' + supabaseAnonKey,
+      'Prefer': 'return=minimal'
+    },
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true
+  };
+
+  UrlFetchApp.fetch(endpoint, options);
+}
+
+/**
+ * Web App entry point for receiving POST requests from the Vercel portal or web submissions.
+ */
+function doPost(e) {
+  try {
+    var requestData = JSON.parse(e.postData.contents);
+    var action = requestData.action;
+
+    // Direct student signature submission from the web form
+    if (action === 'submit_signature' || requestData.signatureName) {
+      var docId = requestData.docId;
+      var signatureName = requestData.signatureName || requestData.studentName;
+      var emergencyName = requestData.emergencyContactName || requestData.emergencyName || '';
+      var emergencyPhone = requestData.emergencyContactPhone || requestData.emergencyPhone || '';
+      var studentId = requestData.studentId || '';
+      var signatureImage = requestData.signatureImage || '';
+
+      var signResult = recordStudentSignature(docId, signatureName, emergencyName, emergencyPhone, studentId, signatureImage);
+      return ContentService.createTextOutput(JSON.stringify(signResult))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var payload = requestData.payload || requestData;
+    var result = generateAndSendWelcomePacket(payload);
+    return ContentService.createTextOutput(JSON.stringify(result))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ success: false, error: err.toString() }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+/**
+ * Web App GET endpoint: Displays the responsive, mobile-friendly 1-Click Digital Signing Page.
+ */
+function doGet(e) {
+  var params = e && e.parameter ? e.parameter : {};
+  var docId = params.docId || '';
+  var studentName = params.studentName || '';
+  var studentId = params.studentId || '';
+  var className = params.className || 'Just The Funny Classes';
+
+  // If no docId is provided, show simple active status
+  if (!docId) {
+    return ContentService.createTextOutput(JSON.stringify({ status: 'active', message: 'JTF Welcome Packet Web App is running.' }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+
+  var html = 
+    '<!DOCTYPE html>' +
+    '<html>' +
+    '<head>' +
+      '<meta charset="UTF-8">' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
+      '<title>Sign JTF Welcome Packet - ' + studentName + '</title>' +
+      '<link rel="preconnect" href="https://fonts.googleapis.com">' +
+      '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' +
+      '<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600&display=swap" rel="stylesheet">' +
+      '<style>' +
+        'body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; color: #0f172a; margin: 0; padding: 16px; }' +
+        '.container { max-width: 840px; margin: 0 auto; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); border: 1px solid #e2e8f0; overflow: hidden; }' +
+        '.header { background: #0f172a; color: white; padding: 24px; text-align: center; }' +
+        '.header h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: 0.5px; }' +
+        '.header p { margin: 6px 0 0; color: #94a3b8; font-size: 14px; }' +
+        '.viewer-container { padding: 20px; }' +
+        '.doc-frame { width: 100%; height: 480px; border: 1px solid #cbd5e1; border-radius: 8px; }' +
+        '.signing-box { background: #f8fafc; padding: 24px; border-top: 1px solid #e2e8f0; }' +
+        '.section-title { margin: 0 0 16px 0; font-size: 16px; font-weight: 700; color: #0f172a; display: flex; align-items: center; gap: 8px; }' +
+        '.form-group { margin-bottom: 16px; }' +
+        '.form-row { display: flex; gap: 16px; flex-wrap: wrap; }' +
+        '.form-row .form-group { flex: 1; min-width: 240px; }' +
+        '.form-group label { display: block; font-size: 13px; font-weight: 600; color: #334155; margin-bottom: 6px; }' +
+        '.form-group label .req { color: #dc2626; }' +
+        '.form-control { width: 100%; padding: 12px; font-size: 15px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; background: #ffffff; }' +
+        '.form-control:focus { outline: none; border-color: #2563eb; ring: 2px solid rgba(37,99,235,0.2); }' +
+        '.pad-tabs { display: flex; gap: 8px; margin-bottom: 10px; }' +
+        '.pad-tab { padding: 8px 16px; font-size: 13px; font-weight: 600; border: 1px solid #cbd5e1; background: #ffffff; border-radius: 6px; cursor: pointer; color: #475569; }' +
+        '.pad-tab.active { background: #0f172a; color: #ffffff; border-color: #0f172a; }' +
+        '.pad-wrapper { border: 2px dashed #94a3b8; border-radius: 8px; background: #ffffff; padding: 6px; position: relative; }' +
+        '#sigCanvas { width: 100%; height: 140px; display: block; cursor: crosshair; touch-action: none; background: #ffffff; }' +
+        '#typedSigPreview { width: 100%; height: 140px; display: none; align-items: center; justify-content: center; font-family: "Caveat", cursive; font-size: 44px; color: #1e3a8a; }' +
+        '.pad-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 12px; color: #64748b; }' +
+        '.btn-clear { background: none; border: none; color: #dc2626; font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: underline; padding: 0; }' +
+        '.checkbox-box { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; margin-bottom: 20px; }' +
+        '.checkbox-label { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; color: #334155; line-height: 1.45; cursor: pointer; }' +
+        '.checkbox-label input { margin-top: 3px; transform: scale(1.2); }' +
+        '.btn-submit { width: 100%; background: #16a34a; color: white; padding: 15px; font-size: 16px; font-weight: 700; border: none; border-radius: 6px; cursor: pointer; transition: background 0.2s, transform 0.1s; }' +
+        '.btn-submit:hover { background: #15803d; }' +
+        '.btn-submit:active { transform: translateY(1px); }' +
+        '.btn-submit:disabled { background: #94a3b8; cursor: not-allowed; }' +
+        '.success-screen { display: none; text-align: center; padding: 40px 24px; }' +
+        '.success-icon { font-size: 56px; color: #16a34a; margin-bottom: 12px; }' +
+        '.spinner { display: inline-block; width: 18px; height: 18px; border: 2px solid white; border-top-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: middle; margin-right: 8px; }' +
+        '@keyframes spin { to { transform: rotate(360deg); } }' +
+      '</style>' +
+    '</head>' +
+    '<body>' +
+      '<div class="container">' +
+        '<div class="header">' +
+          '<h1>JUST THE FUNNY TRAINING CENTER</h1>' +
+          '<p>Welcome Packet & Student Code of Conduct &bull; ' + className + '</p>' +
+        '</div>' +
+
+        '<div id="formContainer">' +
+          '<div class="viewer-container">' +
+            '<p style="font-size: 14px; color: #475569; margin-top: 0; line-height: 1.5;">Please review the student policies and liability waiver below, then sign and complete your emergency contact details:</p>' +
+            '<iframe class="doc-frame" src="https://docs.google.com/document/d/' + docId + '/preview"></iframe>' +
+          '</div>' +
+
+          '<div class="signing-box">' +
+            '<form id="signForm">' +
+              '<h3 class="section-title">1. Emergency Contact Information</h3>' +
+              '<div class="form-row">' +
+                '<div class="form-group">' +
+                  '<label for="emName">Emergency Contact Name <span class="req">*</span></label>' +
+                  '<input type="text" id="emName" class="form-control" required placeholder="e.g. Jane Doe (Parent, Spouse, Friend)" />' +
+                '</div>' +
+                '<div class="form-group">' +
+                  '<label for="emPhone">Emergency Contact Phone Number <span class="req">*</span></label>' +
+                  '<input type="tel" id="emPhone" class="form-control" required placeholder="e.g. (305) 555-0123" />' +
+                '</div>' +
+              '</div>' +
+
+              '<h3 class="section-title" style="margin-top: 14px;">2. Participant Digital Signature</h3>' +
+              '<div class="form-group">' +
+                '<label for="sigName">Participant Legal Printed Name <span class="req">*</span></label>' +
+                '<input type="text" id="sigName" class="form-control" value="' + studentName + '" required placeholder="Type your full legal name" />' +
+              '</div>' +
+
+              '<div class="form-group">' +
+                '<label>Adopt Your Signature <span class="req">*</span></label>' +
+                '<div class="pad-tabs">' +
+                  '<button type="button" id="tabType" class="pad-tab active" onclick="switchMode(\'type\')">⌨️ Type Signature</button>' +
+                  '<button type="button" id="tabDraw" class="pad-tab" onclick="switchMode(\'draw\')">✍️ Draw with Mouse / Finger</button>' +
+                '</div>' +
+                '<div class="pad-wrapper">' +
+                  '<div id="typeModeContainer">' +
+                    '<input type="text" id="typedSigInput" class="form-control" value="' + studentName + '" placeholder="Type your signature here" style="margin-bottom: 8px; font-weight: 600;" />' +
+                    '<div id="typedSigPreview" style="display: flex;">' + studentName + '</div>' +
+                    '<div style="font-size: 11px; color: #64748b; margin-top: 4px;">Stylized electronic signature preview</div>' +
+                  '</div>' +
+                  '<div id="drawModeContainer" style="display: none;">' +
+                    '<canvas id="sigCanvas"></canvas>' +
+                    '<div class="pad-footer">' +
+                      '<span>Draw inside the box above</span>' +
+                      '<button type="button" class="btn-clear" onclick="clearCanvas()">Clear Drawing</button>' +
+                    '</div>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+
+              '<div class="checkbox-box">' +
+                '<label class="checkbox-label">' +
+                  '<input type="checkbox" id="agreeBox" required />' +
+                  '<span><strong>Acknowledgment & Voluntary Release:</strong> I have read this packet and liability waiver carefully and fully understand its contents. I understand that I am waiving certain legal rights by signing this document. I sign this agreement voluntarily, without coercion, and agree to abide by Just The Funny policies, attendance guidelines, and Code of Conduct.</span>' +
+                '</label>' +
+              '</div>' +
+
+              '<button type="submit" id="submitBtn" class="btn-submit">✍️ Adopt & Digitally Sign Welcome Packet (Generate Signed PDF)</button>' +
+            '</form>' +
+          '</div>' +
+        '</div>' +
+
+        '<div id="successScreen" class="success-screen">' +
+          '<div class="success-icon">✓</div>' +
+          '<h2 style="margin: 0; color: #0f172a; font-size: 24px;">Welcome Packet Successfully Signed!</h2>' +
+          '<p style="color: #475569; margin: 12px 0 24px; line-height: 1.6;">Thank you, <strong id="signedNameDisplay">' + studentName + '</strong>.<br />Your digital signature has been stamped and your <strong>Official Signed PDF</strong> is now archived in your class Google Drive.</p>' +
+          '<div style="background: #f1f5f9; padding: 20px; border-radius: 8px; max-width: 520px; margin: 0 auto 24px; text-align: left; font-size: 14px; color: #334155; border: 1px solid #cbd5e1;">' +
+            '<div><strong>Student Name:</strong> <span id="savedStudentName"></span></div>' +
+            '<div style="margin-top: 6px;"><strong>Emergency Contact:</strong> <span id="savedEmName"></span></div>' +
+            '<div style="margin-top: 6px;"><strong>Emergency Phone:</strong> <span id="savedEmPhone"></span></div>' +
+            '<div style="margin-top: 14px; display: flex; gap: 12px; flex-wrap: wrap;">' +
+              '<a id="viewPdfBtn" href="#" target="_blank" style="background: #2563eb; color: #ffffff; text-decoration: none; padding: 10px 18px; border-radius: 6px; font-weight: 600; display: inline-block;">📄 View Official Signed PDF</a>' +
+              '<a id="viewDocBtn" href="https://docs.google.com/document/d/' + docId + '/edit" target="_blank" style="background: #ffffff; color: #334155; text-decoration: none; padding: 10px 18px; border-radius: 6px; font-weight: 600; border: 1px solid #cbd5e1; display: inline-block;">📝 View Google Doc</a>' +
+            '</div>' +
+          '</div>' +
+          '<div id="pdfEmbedContainer" style="margin-top: 24px; display: none;">' +
+            '<iframe id="pdfEmbed" style="width: 100%; height: 500px; border: 1px solid #cbd5e1; border-radius: 8px;"></iframe>' +
+          '</div>' +
+          '<p style="font-size: 13px; color: #64748b; margin-top: 20px;">We look forward to seeing you in class at Just The Funny!</p>' +
+        '</div>' +
+      '</div>' +
+
+      '<script>' +
+        'var canvas = document.getElementById("sigCanvas");' +
+        'var ctx = canvas.getContext("2d");' +
+        'var isDrawing = false;' +
+        'var hasDrawn = false;' +
+        'var currentMode = "type";' +
+
+        'function resizeCanvas() {' +
+          'var rect = canvas.getBoundingClientRect();' +
+          'if (rect.width > 0) {' +
+            'canvas.width = rect.width * 2;' +
+            'canvas.height = (rect.height || 140) * 2;' +
+            'ctx.scale(2, 2);' +
+            'ctx.lineWidth = 2.5;' +
+            'ctx.lineCap = "round";' +
+            'ctx.lineJoin = "round";' +
+            'ctx.strokeStyle = "#1e3a8a";' +
+          '}' +
+        '}' +
+        'window.addEventListener("resize", resizeCanvas);' +
+
+        'function getPos(e) {' +
+          'var rect = canvas.getBoundingClientRect();' +
+          'var clientX = e.touches ? e.touches[0].clientX : e.clientX;' +
+          'var clientY = e.touches ? e.touches[0].clientY : e.clientY;' +
+          'return { x: clientX - rect.x, y: clientY - rect.y };' +
+        '}' +
+
+        'function startDraw(e) {' +
+          'isDrawing = true;' +
+          'hasDrawn = true;' +
+          'var pos = getPos(e);' +
+          'ctx.beginPath();' +
+          'ctx.moveTo(pos.x, pos.y);' +
+          'if (e.cancelable) e.preventDefault();' +
+        '}' +
+
+        'function draw(e) {' +
+          'if (!isDrawing) return;' +
+          'var pos = getPos(e);' +
+          'ctx.lineTo(pos.x, pos.y);' +
+          'ctx.stroke();' +
+          'if (e.cancelable) e.preventDefault();' +
+        '}' +
+
+        'function stopDraw(e) {' +
+          'isDrawing = false;' +
+        '}' +
+
+        'canvas.addEventListener("mousedown", startDraw);' +
+        'canvas.addEventListener("mousemove", draw);' +
+        'canvas.addEventListener("mouseup", stopDraw);' +
+        'canvas.addEventListener("mouseleave", stopDraw);' +
+        'canvas.addEventListener("touchstart", startDraw, { passive: false });' +
+        'canvas.addEventListener("touchmove", draw, { passive: false });' +
+        'canvas.addEventListener("touchend", stopDraw);' +
+
+        'function clearCanvas() {' +
+          'ctx.clearRect(0, 0, canvas.width, canvas.height);' +
+          'hasDrawn = false;' +
+        '}' +
+
+        'function switchMode(mode) {' +
+          'currentMode = mode;' +
+          'var drawBtn = document.getElementById("tabDraw");' +
+          'var typeBtn = document.getElementById("tabType");' +
+          'var drawBox = document.getElementById("drawModeContainer");' +
+          'var typeBox = document.getElementById("typeModeContainer");' +
+          'if (mode === "draw") {' +
+            'drawBtn.classList.add("active");' +
+            'typeBtn.classList.remove("active");' +
+            'drawBox.style.display = "block";' +
+            'typeBox.style.display = "none";' +
+            'setTimeout(resizeCanvas, 50);' +
+          '} else {' +
+            'typeBtn.classList.add("active");' +
+            'drawBtn.classList.remove("active");' +
+            'drawBox.style.display = "none";' +
+            'typeBox.style.display = "block";' +
+            'updateTypedPreview();' +
+          '}' +
+        '}' +
+
+        'function updateTypedPreview() {' +
+          'var inputVal = document.getElementById("typedSigInput").value.trim();' +
+          'var nameVal = document.getElementById("sigName").value.trim();' +
+          'var finalSig = inputVal || nameVal || "' + studentName + '";' +
+          'document.getElementById("typedSigPreview").innerText = finalSig;' +
+        '}' +
+        'document.getElementById("typedSigInput").addEventListener("input", updateTypedPreview);' +
+        'document.getElementById("sigName").addEventListener("input", function() {' +
+          'var typed = document.getElementById("typedSigInput");' +
+          'if (!typed.value || typed.value === "' + studentName + '") {' +
+            'typed.value = this.value;' +
+          '}' +
+          'updateTypedPreview();' +
+        '});' +
+
+        'function getSignatureImage() {' +
+          'if (currentMode === "draw" && hasDrawn) {' +
+            'return canvas.toDataURL("image/png");' +
+          '}' +
+          'var off = document.createElement("canvas");' +
+          'off.width = 500; off.height = 120;' +
+          'var offCtx = off.getContext("2d");' +
+          'offCtx.font = "48px Caveat, cursive";' +
+          'offCtx.fillStyle = "#1e3a8a";' +
+          'offCtx.textBaseline = "middle";' +
+          'var sigText = document.getElementById("typedSigInput").value.trim() || document.getElementById("sigName").value.trim() || "' + studentName + '";' +
+          'offCtx.fillText(sigText, 16, 60);' +
+          'return off.toDataURL("image/png");' +
+        '}' +
+
+        'var form = document.getElementById("signForm");' +
+        'var btn = document.getElementById("submitBtn");' +
+
+        'function handleSignatureSuccess(data) {' +
+          'document.getElementById("formContainer").style.display = "none";' +
+          'document.getElementById("signedNameDisplay").innerText = data.studentName || document.getElementById("sigName").value.trim();' +
+          'document.getElementById("savedStudentName").innerText = data.studentName || document.getElementById("sigName").value.trim();' +
+          'document.getElementById("savedEmName").innerText = data.emergencyName || document.getElementById("emName").value.trim();' +
+          'document.getElementById("savedEmPhone").innerText = data.emergencyPhone || document.getElementById("emPhone").value.trim();' +
+          'var pdfLink = data.pdfUrl || ("https://docs.google.com/document/d/' + docId + '/export?format=pdf");' +
+          'document.getElementById("viewPdfBtn").href = pdfLink;' +
+          'if (data.pdfId) {' +
+            'document.getElementById("pdfEmbed").src = "https://drive.google.com/file/d/" + data.pdfId + "/preview";' +
+            'document.getElementById("pdfEmbedContainer").style.display = "block";' +
+          '}' +
+          'document.getElementById("successScreen").style.display = "block";' +
+        '}' +
+
+        'function handleSignatureError(err) {' +
+          'btn.disabled = false;' +
+          'btn.innerHTML = "✍️ Adopt & Digitally Sign Welcome Packet (Generate Signed PDF)";' +
+          'alert("Error recording signature: " + (err.message || err) + ". Please try again or contact classes@justthefunny.com.");' +
+        '}' +
+
+        'form.onsubmit = function(e) {' +
+          'e.preventDefault();' +
+          'var sigName = document.getElementById("sigName").value.trim();' +
+          'var emName = document.getElementById("emName").value.trim();' +
+          'var emPhone = document.getElementById("emPhone").value.trim();' +
+          'if (!sigName) { alert("Please type your printed name to sign."); return; }' +
+          'if (!emName || !emPhone) { alert("Please provide emergency contact name and phone number."); return; }' +
+          'btn.disabled = true;' +
+          'btn.innerHTML = \'<span class="spinner"></span>Stamping Signature & Generating Signed PDF...\';' +
+          'var sigImg = getSignatureImage();' +
+          'if (typeof google !== "undefined" && google.script && google.script.run) {' +
+            'google.script.run' +
+              '.withSuccessHandler(function(res) {' +
+                'if (res && res.success) {' +
+                  'res.studentName = sigName;' +
+                  'res.emergencyName = emName;' +
+                  'res.emergencyPhone = emPhone;' +
+                  'handleSignatureSuccess(res);' +
+                '} else {' +
+                  'handleSignatureError(res && res.error ? res.error : "Unknown error");' +
+                '}' +
+              '})' +
+              '.withFailureHandler(handleSignatureError)' +
+              '.recordStudentSignature( "' + docId + '", sigName, emName, emPhone, "' + studentId + '", sigImg );' +
+          '} else {' +
+            'fetch(window.location.href, {' +
+              'method: "POST",' +
+              'headers: { "Content-Type": "text/plain;charset=utf-8" },' +
+              'body: JSON.stringify({' +
+                'action: "submit_signature",' +
+                'docId: "' + docId + '",' +
+                'studentId: "' + studentId + '",' +
+                'signatureName: sigName,' +
+                'emergencyContactName: emName,' +
+                'emergencyContactPhone: emPhone,' +
+                'signatureImage: sigImg' +
+              '})' +
+            '})' +
+            '.then(function(res) { return res.json(); })' +
+            '.then(function(data) {' +
+              'if (data && data.success) {' +
+                'data.studentName = sigName;' +
+                'data.emergencyName = emName;' +
+                'data.emergencyPhone = emPhone;' +
+                'handleSignatureSuccess(data);' +
+              '} else {' +
+                'handleSignatureError(data && data.error ? data.error : "Failed to record signature");' +
+              '}' +
+            '})' +
+            '.catch(handleSignatureError);' +
+          '}' +
+        '};' +
+      '</script>' +
+    '</body>' +
+    '</html>';
+
+  return HtmlService.createHtmlOutput(html)
+    .setTitle('Sign JTF Welcome Packet - ' + studentName)
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
