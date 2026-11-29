@@ -1240,6 +1240,16 @@ class SupabaseService {
         return { success: false, error: 'Invalid personnel id.' };
       }
 
+      const { data: bartenderRecord, error: bartenderCheckError } = await this.client
+        .from('bartenders')
+        .select('bartender_id')
+        .eq('personnel_id', parsedPersonnelId)
+        .maybeSingle();
+      if (bartenderCheckError) throw bartenderCheckError;
+      if (!bartenderRecord) {
+        return { success: false, error: 'Bartender can only be set to someone in the bartender table.' };
+      }
+
       const { data: existing, error: existingError } = await this.client
         .from('bartender_slot')
         .select('id')
@@ -5529,6 +5539,34 @@ class SupabaseService {
 
       const normalizedDutyName = String(dutyType?.duty_name || '').trim().toLowerCase();
       const isBartenderDuty = normalizedDutyName.includes('bartender') || normalizedDutyName === 'bar';
+
+      if (isBartenderDuty) {
+        const { data: bartenderRow, error: bartenderError } = await this.client
+          .from('bartenders')
+          .select('bartender_id')
+          .eq('personnel_id', personnelId)
+          .maybeSingle();
+        if (bartenderError) throw bartenderError;
+        if (!bartenderRow) {
+          return {
+            success: false,
+            error: 'Bartender duties can only be assigned to someone in the bartender table.',
+          };
+        }
+      } else {
+        const { data: castRow, error: castError } = await this.client
+          .from('cast_member_info')
+          .select('"CastMemberID"')
+          .eq('"PersonnelID"', personnelId)
+          .maybeSingle();
+        if (castError) throw castError;
+        if (!castRow) {
+          return {
+            success: false,
+            error: 'Crew duties can only be assigned to someone in the cast member table.',
+          };
+        }
+      }
 
       // Check if this show + dutyTypeId already has an assignment; if so, update it, otherwise insert
       const { data: existingDuty } = await this.client

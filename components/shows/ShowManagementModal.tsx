@@ -116,13 +116,12 @@ export const ShowManagementModal: React.FC<ShowManagementModalProps> = ({ isOpen
   const loadData = async () => {
     setIsLoading(true);
     try {
-      const [castResponse, performancesResponse, crewResponse, dutyTypesResponse, bartendersResponse, personnelResponse] = await Promise.all([
+      const [castResponse, performancesResponse, crewResponse, dutyTypesResponse, bartendersResponse] = await Promise.all([
         gasService.getAllCastMembers(),
         gasService.getShowPerformances(show.ShowID),
         gasService.getShowCrew(show.ShowID),
         gasService.getAllCrewDutyTypes(),
         gasService.getBartendersWithDetails(),
-        supabaseService.getAllPersonnel(),
       ]);
 
       const [gamesResponse, showGamesResponse] = isCompletedShow
@@ -137,7 +136,6 @@ export const ShowManagementModal: React.FC<ShowManagementModalProps> = ({ isOpen
       const crewRows = Array.isArray(crewResponse.data) ? crewResponse.data : (crewResponse.data as any)?.data || [];
       const dutyTypeRows = Array.isArray(dutyTypesResponse.data) ? dutyTypesResponse.data : (dutyTypesResponse.data as any)?.data || [];
       const bartenderRows = Array.isArray(bartendersResponse.data) ? bartendersResponse.data : (bartendersResponse.data as any)?.data || [];
-      const personnelRows = personnelResponse.success && personnelResponse.data ? personnelResponse.data : [];
 
       if (castResponse.success) {
         const mappedCast: CastOption[] = castRows.map((member: any) => ({
@@ -200,16 +198,7 @@ export const ShowManagementModal: React.FC<ShowManagementModalProps> = ({ isOpen
         setCurrentCrew(mappedCrew);
       }
 
-      if (personnelRows.length > 0) {
-        const mappedPersonnel = personnelRows.map((person: any) => ({
-          PersonnelID: person.PersonnelID,
-          FirstName: person.FirstName,
-          LastName: person.LastName,
-          PrimaryEmail: person.PrimaryEmail,
-        }));
-        mappedPersonnel.sort((a: PersonnelOption, b: PersonnelOption) => sortByName(`${a.FirstName || ''} ${a.LastName || ''}`.trim(), `${b.FirstName || ''} ${b.LastName || ''}`.trim()));
-        setPersonnelOptions(mappedPersonnel);
-      } else if (castResponse.success) {
+      if (castResponse.success) {
         const mappedPersonnel = castRows.map((member: any) => ({
           PersonnelID: member.PersonnelID,
           FirstName: member.FirstName,
