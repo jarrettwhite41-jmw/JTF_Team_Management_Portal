@@ -1266,6 +1266,9 @@ class SupabaseService {
             claimed_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
           });
+        if (error) throw error;
+      }
+
       await this.syncBartenderCrewDuty(parsedShowId, parsedPersonnelId);
 
       return { success: true };
@@ -1316,10 +1319,7 @@ class SupabaseService {
             isDirector: directorIds.has(pid),
           };
         }),
-     
-
-      if (error) throw error;
-      return { success: true, data: (data || []).map((row) => this.toPersonnel(row)) };
+      };
     } catch (error) {
       console.error('Error fetching personnel:', error);
       return { success: false, error: this.getErrorMessage(error) };
@@ -5083,7 +5083,40 @@ class SupabaseService {
           ItemName: update.data.item_name,
           Category: update.data.inventory_categories?.category_name || '',
           Quantity: update.data.current_quantity || 0,
-          Location: update.data.storage_loc, show_types(show_type_name))
+          Location: update.data.storage_locations?.location_name || '',
+          Notes: update.data.notes || '',
+        },
+      };
+    } catch (error) {
+      console.error('Error updating inventory item:', error);
+      return { success: false, error: error.toString() };
+    }
+  }
+
+  async deleteInventoryItem(itemId: number): Promise<ApiResponse<boolean>> {
+    try {
+      const { error } = await this.client.from('inventory_items').delete().eq('item_id', itemId);
+      if (error) throw error;
+      return { success: true, data: true };
+    } catch (error) {
+      console.error('Error deleting inventory item:', error);
+      return { success: false, error: error.toString() };
+    }
+  }
+
+  // ========================================================================
+  // CREW MEMBERS
+  // ========================================================================
+
+  async getAllCrewMembers(): Promise<ApiResponse<CrewMemberWithDetails[]>> {
+    try {
+      const data = await this.fetchAllRows(
+        'crew_duties',
+        `
+          *,
+          personnel(*),
+          crew_duty_types(duty_name),
+          show_information(show_date, venue, show_types(show_type_name))
         `,
         'duty_id'
       );
@@ -5113,40 +5146,7 @@ class SupabaseService {
           LastShowDate: crew.show_information?.show_date || '',
           Status: 'Active',
         };
-      }W MEMBERS
-  // ========================================================================
-
-  async getAllCrewMembers(): Promise<ApiResponse<CrewMemberWithDetails[]>> {
-    try {
-      const data = await this.fetchAllRows(
-        'crew_duties',
-        `
-          *,
-          personnel(*),
-          crew_duty_types(duty_name),
-          show_information(show_date, venue)
-        `,
-        'duty_id'
-      );
-
-      const transformed = data?.map((crew: any) => ({
-        DutyID: crew.duty_id,
-        ShowID: crew.show_id,
-        CrewMemberID: crew.personnel_id,
-        CrewDutyTypeID: crew.crew_duty_type_id,
-        FirstName: crew.personnel?.first_name || '',
-        LastName: crew.personnel?.last_name || '',
-        Lastname: crew.personnel?.last_name || '',
-        PrimaryEmail: crew.personnel?.primary_email || '',
-        PrimaryPhone: crew.personnel?.primary_phone || '',
-        PersonnelID: crew.personnel_id,
-        Birthday: crew.personnel?.birthday || '',
-        DutyName: crew.crew_duty_types?.duty_name || '',
-        ShowName: crew.show_information?.venue || '',
-        ShowDate: crew.show_information?.show_date || '',
-        LastShowDate: crew.show_information?.show_date || '',
-        Status: 'Active',
-      })) || [];
+      }) || [];
 
       return { success: true, data: { data: transformed } as any };
     } catch (error) {
@@ -5488,6 +5488,47 @@ class SupabaseService {
         playCount: number;
         lastPlayedDate: string;
         topCallers: Array<{ name: string; count: number }>;
+        topPlayers: Array<{ name: string; count: number }>;
+        shows: Array<{ showId: number; showDate: string; venue: string; directorName: string; orderInShow: number | null; notes: string }>;
+      }> = {};
+
+      Object.entries(result).forEach(([gidStr, entry]) => {
+        const gid = Number(gidStr);
+        entry.shows.sort((a, b) => b.showDate.localeCompare(a.showDate));
+        formatted[gid] = {
+          playCount: entry.playCount,
+          lastPlayedDate: entry.lastPlayedDate,
+          topCallers: Array.from(entry.callerMap.entries())
+            .map(([name, count]) => ({ name, count }))
+            .sort((a, b) => b.count - a.count)
+            .slice(0, 5),
+          topPlayers: Array.from(entry.playerMap.entries())
+            .map(([name, count]) => ({ name, count }))
+            .sort((a, b) => b.count - a.count)
+            .slice(0, 6),
+          shows: entry.shows,
+        };
+      });
+
+      return { success: true, data: formatted };
+    } catch (error) {
+      console.error('Error fetching game stage history:', error);
+      return { success: false, error: this.getErrorMessage(error) };
+    }
+  }
+
+  async addPersonAsCrewMember(personnelId: number, showId: number, dutyTypeId: number): Promise<ApiResponse<CrewMemberWithDetails>> {
+    try {
+      const { data: dutyType, error: dutyTypeError } = await this.client
+        .from('crew_duty_types')
+        .select('duty_name')
+        .eq('crew_duty_type_id', dutyTypeId)
+        .maybeSingle();
+
+      if (dutyTypeError) throw dutyTypeError;
+
+      const normalizedDutyName = String(dutyType?.duty_name || '').trim().toLowerCase();
+      const isBartenderDuty = normalizedDutyName.includes('bartender') || normalizedDutyName === 'bar';
 
       // Check if this show + dutyTypeId already has an assignment; if so, update it, otherwise insert
       const { data: existingDuty } = await this.client
@@ -5607,48 +5648,7 @@ class SupabaseService {
           LastShiftDate: st?.lastDate || '',
           LastShowName: st?.lastShowName || '',
         };
-      })rror } = await this.client
-        .from('crew_duties')
-        .delete()
-        .eq('duty_id', dutyId);
-
-      if (error) throw error;
-      return { success: true, data: { deleted: true } };
-    } catch (error) {
-      console.error('Error removing crew member:', error);
-      return { success: false, error: error.toString() };
-    }
-  }
-
-  // ========================================================================
-  // BARTENDERS
-  // ========================================================================
-
-  async getBartendersWithDetails(): Promise<ApiResponse<BartenderWithDetails[]>> {
-    try {
-      const { data, error } = await this.client
-        .from('bartenders')
-        .select(`
-          *,
-          personnel(*)
-        `)
-        .order('bartender_id');
-
-      if (error) throw error;
-
-      const transformed = data?.map(bartender => ({
-        BartenderID: bartender.bartender_id,
-        PersonnelID: bartender.personnel_id,
-        FirstName: bartender.personnel?.first_name || '',
-        LastName: bartender.personnel?.last_name || '',
-        FullName: `${bartender.personnel?.first_name || ''} ${bartender.personnel?.last_name || ''}`,
-        PrimaryEmail: bartender.personnel?.primary_email || '',
-        PrimaryPhone: bartender.personnel?.primary_phone || '',
-        Birthday: bartender.personnel?.birthday || '',
-        Trained: bartender.trained,
-        Status: bartender.status,
-        Active: bartender.active,
-      })) || [];
+      });
 
       return { success: true, data: transformed };
     } catch (error) {
