@@ -1,5 +1,22 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.8';
 
+type ShowRow = {
+  show_id: number;
+  show_date: string;
+  show_time: string | null;
+  venue: string | null;
+  show_types: { show_type_name: string } | null;
+};
+
+type SquareOrder = {
+  created_at?: string;
+  line_items?: {
+    name?: string;
+    quantity?: string;
+    total_money?: { amount?: number };
+  }[];
+};
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -25,15 +42,51 @@ Deno.serve(async (req) => {
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
 
-  if (!supabaseUrl || !serviceRoleKey) {
+  if (!supabaseUrl || !anonKey || !serviceRoleKey) {
     return json(500, { error: 'Supabase server environment is not configured.' });
   }
 
+  const authorization = req.headers.get('Authorization');
+  if (!authorization) {
+    return json(401, { error: 'Authentication required.' });
+  }
+
+  const authClient = createClient(supabaseUrl, anonKey, {
+    global: {
+      headers: { Authorization: authorization },
+    },
+  });
   const supabase = createClient(supabaseUrl, serviceRoleKey);
 
   try {
+    const {
+      data: { user },
+      error: userError,
+    } = await authClient.auth.getUser();
+
+    if (userError || !user) {
+      return json(401, { error: 'Invalid session.' });
+    }
+
+    const { data: teamAccess, error: teamAccessError } = await supabase
+      .from('portal_user_access')
+      .select('access_id')
+      .eq('auth_user_id', user.id)
+      .eq('portal_name', 'team')
+      .eq('is_active', true)
+      .maybeSingle();
+
+    if (teamAccessError) {
+      return json(500, { error: `Unable to verify Team access: ${teamAccessError.message}` });
+    }
+
+    if (!teamAccess) {
+      return json(403, { error: 'Active Team portal access is required to sync ticketing data.' });
+    }
+
     // 1. Get Square integration credentials from database
     const { data: sqConfig, error: configErr } = await supabase
       .from('ticketing_integrations')
@@ -44,6 +97,9 @@ Deno.serve(async (req) => {
     if (configErr || !sqConfig) {
       return json(400, { error: 'Square integration not found in ticketing_integrations.' });
     }
+    if (!sqConfig.is_active) {
+      return json(200, { success: true, skipped: true, syncedShows: 0, message: 'Square is not active.' });
+    }
 
     const apiKey = sqConfig.api_key;
     const locationId = sqConfig.location_id?.trim();
@@ -53,48 +109,65 @@ Deno.serve(async (req) => {
     }
 
     // 2. Fetch scheduled shows from Supabase to match by date
-    const { data: shows, error: showsErr } = await supabase
+    const { data: shows, error: showsErr, count: showCount } = await supabase
       .from('show_information')
-      .select('show_id, show_date, show_time, venue, show_types(show_type_name)')
-      .order('show_date', { ascending: false });
+      .select('show_id, show_date, show_time, venue, show_types(show_type_name)', { count: 'exact' })
+      .order('show_date', { ascending: false })
+      .returns<ShowRow[]>();
 
     if (showsErr) {
       return json(500, { error: `Failed to fetch shows: ${showsErr.message}` });
+    }
+    if (showCount === null || !shows || shows.length !== showCount) {
+      return json(500, { error: 'Unable to load the complete show list for Square sync.' });
     }
 
     // 3. Query Square orders from the last 90 days
     const startSearchDate = new Date();
     startSearchDate.setDate(startSearchDate.getDate() - 90);
 
-    const sqRes = await fetch('https://connect.squareup.com/v2/orders/search', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        location_ids: [locationId],
-        query: {
-          filter: {
-            state_filter: { states: ['COMPLETED'] },
-            date_time_filter: {
-              created_at: {
-                start_at: startSearchDate.toISOString(),
+    const orders: SquareOrder[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const sqRes = await fetch('https://connect.squareup.com/v2/orders/search', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          location_ids: [locationId],
+          query: {
+            filter: {
+              state_filter: { states: ['COMPLETED'] },
+              date_time_filter: {
+                created_at: {
+                  start_at: startSearchDate.toISOString(),
+                },
               },
             },
           },
-        },
-        limit: 250,
-      }),
-    });
+          limit: 250,
+          ...(cursor ? { cursor } : {}),
+        }),
+      });
 
-    if (!sqRes.ok) {
-      const errBody = await sqRes.text();
-      return json(sqRes.status, { error: `Square API error: ${errBody}` });
-    }
+      if (!sqRes.ok) {
+        return json(502, { error: `Square API request failed (${sqRes.status}).` });
+      }
 
-    const sqData = await sqRes.json();
-    const orders: any[] = sqData.orders || [];
+      const sqData = await sqRes.json();
+      if (sqData.orders !== undefined && !Array.isArray(sqData.orders)) {
+        throw new Error('Square returned invalid orders data.');
+      }
+      orders.push(...(sqData.orders || []));
+      cursor = sqData.cursor;
+      if (cursor && (typeof cursor !== 'string' || seenCursors.has(cursor))) {
+        throw new Error('Square pagination could not be completed.');
+      }
+      if (cursor) seenCursors.add(cursor);
+    } while (cursor);
 
     // 4. Aggregate ticket sales by local Eastern show date and match by name/time when multiple shows exist
     // doorSales: key = `${orderDateStr}_${showTypeId || 'any'}` or date matching
@@ -107,7 +180,7 @@ Deno.serve(async (req) => {
     // Store admissions per show_id
     const showSalesMap: Record<number, { tickets: number; revenue: number }> = {};
 
-    orders.forEach((o: any) => {
+    orders.forEach((o) => {
       if (!o.created_at) return;
       const orderDateStr = new Intl.DateTimeFormat('en-CA', {
         timeZone: 'America/New_York',
@@ -125,10 +198,10 @@ Deno.serve(async (req) => {
       }).format(new Date(o.created_at));
       const orderMinutes = parseMinutes(orderTimeStr);
 
-      const candidateShows = (shows || []).filter((s: any) => s.show_date === orderDateStr);
+      const candidateShows = (shows || []).filter((s) => s.show_date === orderDateStr);
       if (candidateShows.length === 0) return;
 
-      o.line_items?.forEach((item: any) => {
+      o.line_items?.forEach((item) => {
         const name = (item.name || '').toLowerCase();
         const isAdmission =
           (name.includes('show') ||
@@ -144,8 +217,11 @@ Deno.serve(async (req) => {
 
         if (!isAdmission) return;
 
-        const qty = Number(item.quantity || 1);
-        const amt = Number(item.total_money?.amount || 0) / 100;
+        const qty = Number(item.quantity);
+        const amt = Number(item.total_money?.amount) / 100;
+        if (!item.quantity || item.total_money?.amount === undefined || !Number.isFinite(qty) || !Number.isFinite(amt)) {
+          throw new Error('Square returned invalid ticket sales data.');
+        }
 
         let targetShow = candidateShows[0];
 
@@ -166,7 +242,7 @@ Deno.serve(async (req) => {
             if (name.includes('death') && typeName.includes('death')) score += 40;
             if (name.includes('musical') && typeName.includes('musical')) score += 40;
 
-            const showMinutes = parseMinutes(s.show_time);
+            const showMinutes = parseMinutes(s.show_time ?? undefined);
             if (orderMinutes !== null && showMinutes !== null) {
               const diff = Math.abs(orderMinutes - showMinutes);
               if (diff <= 60) score += 20;
@@ -191,41 +267,36 @@ Deno.serve(async (req) => {
     });
 
     // 5. Upsert into show_ticketing
-    let syncedCount = 0;
     const now = new Date().toISOString();
-
-    for (const [showIdStr, agg] of Object.entries(showSalesMap)) {
-      const showId = parseInt(showIdStr, 10);
+    const updates = Object.entries(showSalesMap).map(([showIdStr, agg]) => ({
+      show_id: parseInt(showIdStr, 10),
+      platform: 'square',
+      door_walkup_count: agg.tickets,
+      door_walkup_revenue: Math.round(agg.revenue * 100) / 100,
+      sold_count: agg.tickets,
+      gross_revenue: Math.round(agg.revenue * 100) / 100,
+      ticket_status: 'open',
+      updated_at: now,
+    }));
+    if (updates.length) {
       const { error: upsertErr } = await supabase.from('show_ticketing').upsert(
-        {
-          show_id: showId,
-          platform: 'square',
-          door_walkup_count: agg.tickets,
-          door_walkup_revenue: Math.round(agg.revenue * 100) / 100,
-          sold_count: agg.tickets,
-          gross_revenue: Math.round(agg.revenue * 100) / 100,
-          ticket_status: 'open',
-          updated_at: now,
-        },
-        { onConflict: 'show_id,platform' }
+        updates, { onConflict: 'show_id,platform' }
       );
-
-      if (!upsertErr) {
-        syncedCount++;
-      }
+      if (upsertErr) throw new Error('Unable to save Square ticketing data.');
     }
 
     // 6. Update ticketing_integrations status
-    await supabase
+    const { error: statusErr } = await supabase
       .from('ticketing_integrations')
       .update({ last_synced_at: now, sync_status: 'success', sync_error: null })
       .eq('platform', 'square');
+    if (statusErr) throw new Error('Square data synced, but the integration status could not be updated.');
 
     return json(200, {
       success: true,
-      syncedShows: syncedCount,
+      syncedShows: updates.length,
       matchedShows: Object.keys(showSalesMap).length,
-      message: `Square sync successful: updated ${syncedCount} shows from door sales.`,
+      message: `Square sync successful: updated ${updates.length} shows from door sales.`,
     });
   } catch (err: any) {
     return json(500, { error: err.message || 'Unknown server error during Square sync' });

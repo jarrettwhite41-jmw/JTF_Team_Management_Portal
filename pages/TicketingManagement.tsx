@@ -106,7 +106,7 @@ export const TicketingManagement: React.FC = () => {
     setIsSyncing(true);
     setMessage(null);
     try {
-      const res = await ticketingService.triggerPlatformSync(platform);
+      const res = await ticketingService.syncTicketingSales(platform);
       if (res.success && res.data) {
         setMessage({ type: 'success', text: res.data.message });
         await loadAllData();
@@ -289,7 +289,7 @@ export const TicketingManagement: React.FC = () => {
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
               <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
             </span>
-            <span className="font-semibold text-slate-700">TicketWeb, Eventbrite & Square</span>
+            <span className="font-semibold text-slate-700">Eventbrite & Square sync</span>
           </div>
 
           <button
@@ -304,7 +304,7 @@ export const TicketingManagement: React.FC = () => {
         </div>
       </div>
 
-      {message && <Message type={message.type} text={message.text} onDismiss={() => setMessage(null)} />}
+      {message && <Message type={message.type} message={message.text} onClose={() => setMessage(null)} />}
 
       {/* KPI Overview Cards with Individual Platform Selectors */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3.5">
