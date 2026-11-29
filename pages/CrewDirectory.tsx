@@ -146,16 +146,16 @@ export const CrewDirectory: React.FC<CrewDirectoryProps> = ({
   // Derived data
   const uniqueDutyTypes = Array.from(new Set(crewMembers.map(m => m.DutyName).filter(Boolean))) as string[];
   const uniqueShows = Array.from(new Set(crewMembers.map(m => m.ShowName).filter(Boolean))) as string[];
-  const uniqueShowCount = uniqueShows.length;
+  const uniqueShowCount = new Set(crewMembers.map(m => m.ShowID).filter(Boolean)).size || uniqueShows.length;
   const uniqueCrewCount = new Set(crewMembers.map(m => m.PersonnelID).filter(Boolean)).size;
 
-  // Unique show dates sorted chronologically
+  // Unique show dates sorted according to dateSortOrder (Newest First by default)
   const getDateKey = (m: CrewMemberWithDetails) => toDateKey(m.ShowDate || m.LastShowDate || '');
   const uniqueShowDates = Array.from(new Set(crewMembers.map(getDateKey).filter(Boolean)))
     .sort((a, b) => {
-      const aTime = parseDateLocal(a)?.getTime() ?? Number.POSITIVE_INFINITY;
-      const bTime = parseDateLocal(b)?.getTime() ?? Number.POSITIVE_INFINITY;
-      return aTime - bTime;
+      const aTime = parseDateLocal(a)?.getTime() ?? Number.NEGATIVE_INFINITY;
+      const bTime = parseDateLocal(b)?.getTime() ?? Number.NEGATIVE_INFINITY;
+      return dateSortOrder === 'asc' ? aTime - bTime : bTime - aTime;
     });
 
   // Map each show date to a stable color index

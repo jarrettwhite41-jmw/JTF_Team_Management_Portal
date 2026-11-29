@@ -913,10 +913,67 @@ class SupabaseService {
         .eq('is_locked', false);
       if (updateError) throw updateError;
 
+      await this.syncBartenderCrewDuty(parsedShowId, bestCandidateId);
+
       return { success: true, data: { updated: true, selectedPersonnelId: bestCandidateId } };
     } catch (error) {
       console.error('Error syncing bartender slot from crew availability:', error);
       return { success: false, error: this.getErrorMessage(error) };
+    }
+  }
+
+  private async syncBartenderCrewDuty(showId: number, personnelId: number | null): Promise<void> {
+    try {
+      const { data: barDutyTypes } = await this.client
+        .from('crew_duty_types')
+        .select('crew_duty_type_id, duty_name');
+
+      const barType = (barDutyTypes || []).find((t: any) => {
+        const name = String(t.duty_name || '').trim().toLowerCase();
+        return name === 'bar' || name.includes('bartender');
+      });
+      const barDutyTypeId = Number(barType?.crew_duty_type_id || 4);
+
+      const { data: existingRows } = await this.client
+        .from('crew_duties')
+        .select('duty_id, personnel_id')
+        .eq('show_id', showId)
+        .eq('crew_duty_type_id', barDutyTypeId)
+        .order('duty_id', { ascending: true });
+
+      if (!personnelId) {
+        if (existingRows && existingRows.length > 0) {
+          await this.client
+            .from('crew_duties')
+            .delete()
+            .eq('show_id', showId)
+            .eq('crew_duty_type_id', barDutyTypeId);
+        }
+        return;
+      }
+
+      if (existingRows && existingRows.length > 0) {
+        const firstId = existingRows[0].duty_id;
+        await this.client
+          .from('crew_duties')
+          .update({ personnel_id: personnelId })
+          .eq('duty_id', firstId);
+
+        if (existingRows.length > 1) {
+          const extraIds = existingRows.slice(1).map((r: any) => r.duty_id);
+          await this.client.from('crew_duties').delete().in('duty_id', extraIds);
+        }
+      } else {
+        await this.client.from('crew_duties').insert([
+          {
+            show_id: showId,
+            personnel_id: personnelId,
+            crew_duty_type_id: barDutyTypeId,
+          },
+        ]);
+      }
+    } catch (err) {
+      console.warn('Could not sync bartender_slot to crew_duties:', err);
     }
   }
 
@@ -967,6 +1024,7 @@ class SupabaseService {
             updated_at: new Date().toISOString(),
           });
         if (createError) throw createError;
+        await this.syncBartenderCrewDuty(parsedShowId, parsedPersonnelId);
         return { success: true };
       }
 
@@ -1081,7 +1139,7 @@ class SupabaseService {
         .eq('show_id', parsedShowId)
         .eq('is_locked', false);
 
-      if (error) throw error;
+      await this.syncBartenderCrewDuty(parsedShowId, parsedPersonnelId);
       return { success: true };
     } catch (error) {
       console.error('Error claiming bartender slot:', error);
@@ -1127,6 +1185,8 @@ class SupabaseService {
         .eq('personnel_id', currentPersonnelId)
         .eq('is_locked', false);
 
+      if (error) throw error;
+      await this.syncBartenderCrewDuty(parsedShowId, null)
       if (error) throw error;
       return { success: true };
     } catch (error) {
@@ -1206,8 +1266,7 @@ class SupabaseService {
             claimed_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
           });
-        if (error) throw error;
-      }
+      await this.syncBartenderCrewDuty(parsedShowId, parsedPersonnelId);
 
       return { success: true };
     } catch (error) {
@@ -1222,10 +1281,42 @@ class SupabaseService {
 
   async getAllPersonnel(): Promise<ApiResponse<Personnel[]>> {
     try {
-      const { data, error } = await this.client
-        .from('personnel')
-        .select('*')
-        .order('last_name', { ascending: true });
+      const [personnelRes, studentsRes, castRes, crewRows, teachersRes, directorsRes, bartendersRes] = await Promise.all([
+        this.client.from('personnel').select('*').order('last_name', { ascending: true }),
+        this.client.from('student_info').select('personnel_id'),
+        this.client.from('cast_member_info').select('"PersonnelID"'),
+        this.fetchAllRows('crew_duties', 'personnel_id', 'duty_id'),
+        this.client.from('teachers').select('personnel_id'),
+        this.client.from('directors').select('personnel_id'),
+        this.client.from('bartenders').select('personnel_id'),
+      ]);
+
+      if (personnelRes.error) throw personnelRes.error;
+
+      const studentIds = new Set<number>((studentsRes.data || []).map((r: any) => Number(r.personnel_id)).filter(Boolean));
+      const castIds = new Set<number>((castRes.data || []).map((r: any) => Number(r['PersonnelID'])).filter(Boolean));
+      const crewIds = new Set<number>([
+        ...(crewRows || []).map((r: any) => Number(r.personnel_id)).filter(Boolean),
+        ...(bartendersRes.data || []).map((r: any) => Number(r.personnel_id)).filter(Boolean),
+      ]);
+      const teacherIds = new Set<number>((teachersRes.data || []).map((r: any) => Number(r.personnel_id)).filter(Boolean));
+      const directorIds = new Set<number>((directorsRes.data || []).map((r: any) => Number(r.personnel_id)).filter(Boolean));
+
+      return {
+        success: true,
+        data: (personnelRes.data || []).map((row) => {
+          const base = this.toPersonnel(row);
+          const pid = Number(base.PersonnelID);
+          return {
+            ...base,
+            isStudent: studentIds.has(pid),
+            isCastMember: castIds.has(pid),
+            isCrewMember: crewIds.has(pid),
+            isTeacher: teacherIds.has(pid),
+            isDirector: directorIds.has(pid),
+          };
+        }),
+     
 
       if (error) throw error;
       return { success: true, data: (data || []).map((row) => this.toPersonnel(row)) };
@@ -4992,29 +5083,37 @@ class SupabaseService {
           ItemName: update.data.item_name,
           Category: update.data.inventory_categories?.category_name || '',
           Quantity: update.data.current_quantity || 0,
-          Location: update.data.storage_locations?.location_name || '',
-          Notes: update.data.notes || '',
-        },
-      };
-    } catch (error) {
-      console.error('Error updating inventory item:', error);
-      return { success: false, error: error.toString() };
-    }
-  }
+          Location: update.data.storage_loc, show_types(show_type_name))
+        `,
+        'duty_id'
+      );
 
-  async deleteInventoryItem(itemId: number): Promise<ApiResponse<boolean>> {
-    try {
-      const { error } = await this.client.from('inventory_items').delete().eq('item_id', itemId);
-      if (error) throw error;
-      return { success: true, data: true };
-    } catch (error) {
-      console.error('Error deleting inventory item:', error);
-      return { success: false, error: error.toString() };
-    }
-  }
+      const transformed = data?.map((crew: any) => {
+        const typeName = crew.show_information?.show_types?.show_type_name || '';
+        const venue = crew.show_information?.venue || '';
+        const showLabel = typeName && venue && typeName.toLowerCase() !== venue.toLowerCase()
+          ? `${typeName} (${venue})`
+          : (typeName || venue || `Show #${crew.show_id}`);
 
-  // ========================================================================
-  // CREW MEMBERS
+        return {
+          DutyID: crew.duty_id,
+          ShowID: crew.show_id,
+          CrewMemberID: crew.personnel_id,
+          CrewDutyTypeID: crew.crew_duty_type_id,
+          FirstName: crew.personnel?.first_name || '',
+          LastName: crew.personnel?.last_name || '',
+          Lastname: crew.personnel?.last_name || '',
+          PrimaryEmail: crew.personnel?.primary_email || '',
+          PrimaryPhone: crew.personnel?.primary_phone || '',
+          PersonnelID: crew.personnel_id,
+          Birthday: crew.personnel?.birthday || '',
+          DutyName: crew.crew_duty_types?.duty_name || '',
+          ShowName: showLabel,
+          ShowDate: crew.show_information?.show_date || '',
+          LastShowDate: crew.show_information?.show_date || '',
+          Status: 'Active',
+        };
+      }W MEMBERS
   // ========================================================================
 
   async getAllCrewMembers(): Promise<ApiResponse<CrewMemberWithDetails[]>> {
@@ -5389,76 +5488,126 @@ class SupabaseService {
         playCount: number;
         lastPlayedDate: string;
         topCallers: Array<{ name: string; count: number }>;
-        topPlayers: Array<{ name: string; count: number }>;
-        shows: Array<{ showId: number; showDate: string; venue: string; directorName: string; orderInShow: number | null; notes: string }>;
-      }> = {};
 
-      Object.entries(result).forEach(([gidStr, entry]) => {
-        const gid = Number(gidStr);
-        entry.shows.sort((a, b) => b.showDate.localeCompare(a.showDate));
-        formatted[gid] = {
-          playCount: entry.playCount,
-          lastPlayedDate: entry.lastPlayedDate,
-          topCallers: Array.from(entry.callerMap.entries())
-            .map(([name, count]) => ({ name, count }))
-            .sort((a, b) => b.count - a.count)
-            .slice(0, 5),
-          topPlayers: Array.from(entry.playerMap.entries())
-            .map(([name, count]) => ({ name, count }))
-            .sort((a, b) => b.count - a.count)
-            .slice(0, 6),
-          shows: entry.shows,
-        };
-      });
-
-      return { success: true, data: formatted };
-    } catch (error) {
-      console.error('Error fetching game stage history:', error);
-      return { success: false, error: this.getErrorMessage(error) };
-    }
-  }
-
-  async addPersonAsCrewMember(personnelId: number, showId: number, dutyTypeId: number): Promise<ApiResponse<CrewMemberWithDetails>> {
-    try {
-      const { data: dutyType, error: dutyTypeError } = await this.client
-        .from('crew_duty_types')
-        .select('duty_name')
+      // Check if this show + dutyTypeId already has an assignment; if so, update it, otherwise insert
+      const { data: existingDuty } = await this.client
+        .from('crew_duties')
+        .select('duty_id')
+        .eq('show_id', showId)
         .eq('crew_duty_type_id', dutyTypeId)
         .maybeSingle();
 
-      if (dutyTypeError) throw dutyTypeError;
-
-      const normalizedDutyName = String(dutyType?.duty_name || '').trim().toLowerCase();
-      const isBartenderDuty = normalizedDutyName.includes('bartender') || normalizedDutyName === 'bar';
-      const isCast = await this.isCastMember(personnelId);
-      if (!isCast && !isBartenderDuty) {
-        return { success: false, error: 'Crew assignments are restricted to cast members.' };
+      let savedDutyId: number;
+      if (existingDuty?.duty_id) {
+        const { data: updated, error: updateError } = await this.client
+          .from('crew_duties')
+          .update({ personnel_id: personnelId })
+          .eq('duty_id', existingDuty.duty_id)
+          .select()
+          .single();
+        if (updateError) throw updateError;
+        savedDutyId = updated.duty_id;
+      } else {
+        const { data: inserted, error: insertError } = await this.client
+          .from('crew_duties')
+          .insert([
+            {
+              personnel_id: personnelId,
+              show_id: showId,
+              crew_duty_type_id: dutyTypeId,
+            },
+          ])
+          .select()
+          .single();
+        if (insertError) throw insertError;
+        savedDutyId = inserted.duty_id;
       }
 
-      const { data, error } = await this.client
-        .from('crew_duties')
-        .insert([
-          {
-            personnel_id: personnelId,
-            show_id: showId,
-            crew_duty_type_id: dutyTypeId,
-          },
-        ])
-        .select()
-        .single();
+      if (isBartenderDuty) {
+        await this.adminAssignBartender(String(showId), String(personnelId));
+      }
 
-      if (error) throw error;
-
-      return { success: true, data: { CrewMemberID: data.duty_id, PersonnelID: personnelId } as CrewMemberWithDetails };
+      return { success: true, data: { CrewMemberID: savedDutyId, DutyID: savedDutyId, PersonnelID: personnelId } as CrewMemberWithDetails };
     } catch (error) {
       console.error('Error adding crew member:', error);
-      return { success: false, error: error.toString() };
+      return { success: false, error: this.getErrorMessage(error) };
     }
   }
 
   async removeCrewMember(dutyId: number): Promise<ApiResponse<{ deleted: boolean }>> {
     try {
       const { error } = await this.client
+        .from('crew_duties')
+        .delete()
+        .eq('duty_id', dutyId);
+
+      if (error) throw error;
+      return { success: true, data: { deleted: true } };
+    } catch (error) {
+      console.error('Error removing crew member:', error);
+      return { success: false, error: error.toString() };
+    }
+  }
+
+  // ========================================================================
+  // BARTENDERS
+  // ========================================================================
+
+  async getBartendersWithDetails(): Promise<ApiResponse<BartenderWithDetails[]>> {
+    try {
+      const [bartendersRes, barDuties] = await Promise.all([
+        this.client
+          .from('bartenders')
+          .select(`
+            *,
+            personnel(*)
+          `)
+          .order('bartender_id'),
+        this.fetchAllRows(
+          'crew_duties',
+          'duty_id, show_id, personnel_id, crew_duty_type_id, show_information(show_date, venue, show_types(show_type_name))',
+          'duty_id'
+        ),
+      ]);
+
+      if (bartendersRes.error) throw bartendersRes.error;
+
+      const statsByPid = new Map<number, { count: number; lastDate: string; lastShowName: string }>();
+      (barDuties || []).forEach((d: any) => {
+        if (Number(d.crew_duty_type_id) !== 4) return;
+        const pid = Number(d.personnel_id);
+        if (!pid) return;
+        const showDate = String(d.show_information?.show_date || '').slice(0, 10);
+        const showName = d.show_information?.show_types?.show_type_name || d.show_information?.venue || '';
+        const cur = statsByPid.get(pid) || { count: 0, lastDate: '', lastShowName: '' };
+        cur.count += 1;
+        if (showDate && (!cur.lastDate || showDate > cur.lastDate)) {
+          cur.lastDate = showDate;
+          cur.lastShowName = showName;
+        }
+        statsByPid.set(pid, cur);
+      });
+
+      const transformed = (bartendersRes.data || []).map(bartender => {
+        const pid = Number(bartender.personnel_id);
+        const st = statsByPid.get(pid);
+        return {
+          BartenderID: bartender.bartender_id,
+          PersonnelID: pid,
+          FirstName: bartender.personnel?.first_name || '',
+          LastName: bartender.personnel?.last_name || '',
+          FullName: `${bartender.personnel?.first_name || ''} ${bartender.personnel?.last_name || ''}`.trim(),
+          PrimaryEmail: bartender.personnel?.primary_email || '',
+          PrimaryPhone: bartender.personnel?.primary_phone || '',
+          Birthday: bartender.personnel?.birthday || '',
+          Trained: bartender.trained,
+          Status: bartender.status,
+          Active: bartender.active,
+          ShiftCount: st?.count || 0,
+          LastShiftDate: st?.lastDate || '',
+          LastShowName: st?.lastShowName || '',
+        };
+      })rror } = await this.client
         .from('crew_duties')
         .delete()
         .eq('duty_id', dutyId);

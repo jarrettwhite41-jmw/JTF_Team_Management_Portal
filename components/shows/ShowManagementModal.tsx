@@ -63,6 +63,7 @@ export const ShowManagementModal: React.FC<ShowManagementModalProps> = ({ isOpen
   const [showEditOpen, setShowEditOpen] = useState(false);
   const [availableCast, setAvailableCast] = useState<CastOption[]>([]);
   const [selectedCastIds, setSelectedCastIds] = useState<Set<number>>(new Set());
+  const [castRolesByPersonnelId, setCastRolesByPersonnelId] = useState<Map<number, string>>(new Map());
   const [currentCrew, setCurrentCrew] = useState<CrewAssignment[]>([]);
   const [personnelOptions, setPersonnelOptions] = useState<PersonnelOption[]>([]);
   const [bartenderOptions, setBartenderOptions] = useState<PersonnelOption[]>([]);
@@ -139,18 +140,39 @@ export const ShowManagementModal: React.FC<ShowManagementModalProps> = ({ isOpen
       const personnelRows = personnelResponse.success && personnelResponse.data ? personnelResponse.data : [];
 
       if (castResponse.success) {
-        const mappedCast = castRows.map((member: any) => ({
+        const mappedCast: CastOption[] = castRows.map((member: any) => ({
           CastMemberID: member.CastMemberID,
           PersonnelID: member.PersonnelID,
           FullName: member.FullName || `${member.FirstName || ''} ${member.LastName || ''}`.trim(),
           PrimaryEmail: member.PrimaryEmail || '',
         }));
+        const existingPids = new Set(mappedCast.map((m) => Number(m.PersonnelID)));
+        (performanceRows || []).forEach((perf: any) => {
+          const pid = Number(perf.PersonnelID);
+          if (pid && !existingPids.has(pid)) {
+            existingPids.add(pid);
+            mappedCast.push({
+              CastMemberID: perf.CastMemberID || pid,
+              PersonnelID: pid,
+              FullName: perf.FullName || `${perf.FirstName || ''} ${perf.LastName || ''}`.trim() || `Performer #${pid}`,
+              PrimaryEmail: perf.PrimaryEmail || '',
+            });
+          }
+        });
         mappedCast.sort((a: CastOption, b: CastOption) => sortByName(a.FullName, b.FullName));
         setAvailableCast(mappedCast);
       }
 
       if (performancesResponse.success) {
         setSelectedCastIds(new Set(performanceRows.map((row: any) => row.PersonnelID).filter(Boolean)));
+        const rolesMap = new Map<number, string>();
+        (performanceRows || []).forEach((row: any) => {
+          const pid = Number(row.PersonnelID);
+          if (pid && row.Role) {
+            rolesMap.set(pid, String(row.Role));
+          }
+        });
+        setCastRolesByPersonnelId(rolesMap);
       }
 
       if (crewResponse.success) {
@@ -440,8 +462,8 @@ export const ShowManagementModal: React.FC<ShowManagementModalProps> = ({ isOpen
         setMessage({ type: 'error', text: response.error || 'Failed to assign bartender slot.' });
         return;
       }
-      await refreshCrewDutyData();
-      setMessage({ type: 'success', text: 'Bartender assigned successfully.' });
+      await loadData();
+      setMessage({ type: 'success', text: 'Bartender assigned and logged as a crew duty.' });
     } catch {
       setMessage({ type: 'error', text: 'Unexpected error while assigning bartender slot.' });
     } finally {
@@ -459,12 +481,21 @@ export const ShowManagementModal: React.FC<ShowManagementModalProps> = ({ isOpen
           ShowID: show.ShowID,
           CastMemberID: member.CastMemberID,
           PersonnelID: member.PersonnelID,
-          Role: 'Cast Member',
+          Role: castRolesByPersonnelId.get(member.PersonnelID) || 'Cast Member',
         } as ShowPerformances & { PersonnelID: number }));
 
       const castResponse = await gasService.updateShowCast(show.ShowID, selectedCast);
       if (!castResponse.success) {
         throw new Error(castResponse.error || 'Failed to update cast');
+      }
+
+      // If the user selected a bartender in the Bartender Slot dropdown, save & sync it as well
+      const currentBartenderPid = bartenderSlot?.personnel_id ? String(bartenderSlot.personnel_id) : '';
+      if (selectedBartenderPersonnelId && selectedBartenderPersonnelId !== currentBartenderPid) {
+        const barResponse = await supabaseService.adminAssignBartender(String(show.ShowID), selectedBartenderPersonnelId);
+        if (!barResponse.success) {
+          throw new Error(barResponse.error || 'Failed to assign bartender slot');
+        }
       }
 
       const assignmentsToRemove = currentCrew.filter((crew) => {
@@ -500,7 +531,10 @@ export const ShowManagementModal: React.FC<ShowManagementModalProps> = ({ isOpen
       onSaved();
       await loadData();
     } catch (error) {
-      setMessage({ type: 'error', text: 'Error saving cast and crew assignments' });
+      setMessage({
+        type: 'error',
+        text: error instanceof Error ? error.message : 'Error saving cast and crew assignments',
+      });
     } finally {
       setIsLoading(false);
     }
