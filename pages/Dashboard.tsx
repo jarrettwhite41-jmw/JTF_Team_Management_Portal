@@ -4,6 +4,7 @@ import { Loader } from '../components/common/Loader';
 import { DashboardStats, ClassEnrollmentEntry, NextShowInfo, PageType } from '../types';
 import { gasService } from '../services/googleAppsScript';
 import { crmService } from '../services/crmService';
+import { ticketingService } from '../services/ticketingService';
 import { CRMTab } from './OperationsCRM';
 
 // ── Sub-components ────────────────────────────────────────────────────────────
@@ -109,6 +110,36 @@ interface DashboardProps {
   onNavigate?: (page: PageType, extra?: { crmTab?: CRMTab }) => void;
 }
 
+const TicketingSyncButton: React.FC = () => {
+  const [syncing, setSyncing] = useState(false);
+  const [message, setMessage] = useState<{ type: 'success' | 'error' | 'warning'; text: string } | null>(null);
+
+  const handleSync = async () => {
+    setSyncing(true);
+    setMessage(null);
+    try {
+      const result = await ticketingService.syncTicketingSales();
+      setMessage(result.success && result.data
+        ? { type: result.data.hasWarnings ? 'warning' : 'success', text: result.data.message }
+        : { type: 'error', text: result.error || 'Ticketing sync failed.' });
+    } catch (error) {
+      setMessage({ type: 'error', text: error instanceof Error ? error.message : 'Ticketing sync failed.' });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  return (
+    <div>
+      <button type="button" onClick={handleSync} disabled={syncing}
+        className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
+        {syncing ? 'Syncing ticketing...' : 'Sync ticketing sales'}
+      </button>
+      {message && <p role="status" className={`mt-1 text-xs ${message.type === 'success' ? 'text-green-700' : message.type === 'warning' ? 'text-amber-700' : 'text-red-700'}`}>{message.text}</p>}
+    </div>
+  );
+};
+
 export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [crmOverview, setCrmOverview] = useState<any>(null);
@@ -145,6 +176,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
       <div className="p-4 sm:p-6">
         <h1 className="text-2xl font-bold text-gray-900 mb-6">Dashboard</h1>
         <p className="text-gray-600">Unable to load dashboard data.</p>
+        <TicketingSyncButton />
       </div>
     );
   }
@@ -158,7 +190,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           <h1 className="text-2xl font-bold text-gray-900">Dashboard</h1>
           <p className="text-xs text-gray-500 mt-0.5">High-level theater operations, live action items, and conservatory statistics.</p>
         </div>
-        {loadedAt && <p className="text-xs text-gray-400">Updated at {loadedAt}</p>}
+        <div className="flex items-center gap-3">
+          {loadedAt && <p className="text-xs text-gray-400">Updated at {loadedAt}</p>}
+          <TicketingSyncButton />
+        </div>
       </div>
 
       {/* OPERATIONS & ACTION ITEMS BANNER */}

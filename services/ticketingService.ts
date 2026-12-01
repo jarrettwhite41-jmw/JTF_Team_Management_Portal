@@ -8,13 +8,83 @@ import {
   ShowTicketing,
 } from '../types';
 
+export interface EventbriteReviewShow {
+  showId: number;
+  date: string;
+  time: string | null;
+  name: string;
+  venue: string | null;
+  excluded: boolean;
+  existingEventId: string | null;
+  confirmedEventId: string | null;
+}
+
+export interface EventbriteReviewEvent {
+  eventId: string;
+  name: string;
+  startsAt: string | null;
+  linkedShows: EventbriteReviewShow[];
+  dateCandidates: (EventbriteReviewShow & { nameMatches: boolean | null; timeMatches: boolean | null })[];
+}
+
+export interface EventbriteLinkReview {
+  events: EventbriteReviewEvent[];
+  missingEvents: { eventId: string; show: EventbriteReviewShow | null }[];
+}
+
+interface EventbriteConfirmedSummary {
+  show_id: number;
+  event_id: string;
+  show_date: string;
+  show_time: string | null;
+  show_type_name: string;
+  last_synced_at: string | null;
+}
+
+export interface SquarePotItem {
+  item_id: string;
+  order_id: string;
+  line_item_id: string;
+  sale_date: string;
+  item_name: string;
+  quantity: number;
+  amount_cents: number;
+  revision: string;
+}
+
+export interface SquarePotAllocation {
+  item_id: string;
+  show_id: number;
+  quantity: number;
+  amount_cents: number;
+}
+
+export interface SquarePotReview {
+  items: SquarePotItem[];
+  allocations: SquarePotAllocation[];
+}
+
+async function ticketingFunctionError(error: unknown, fallback: string): Promise<string> {
+  if (!(error instanceof Error)) return fallback;
+  if ('context' in error && error.context instanceof Response) {
+    try {
+      const body: unknown = await error.context.clone().json();
+      if (typeof body === 'object' && body !== null && 'error' in body &&
+          typeof body.error === 'string' && body.error.trim()) return body.error;
+    } catch {
+      return error.message || fallback;
+    }
+  }
+  return error.message || fallback;
+}
+
 class TicketingService {
   /**
    * Fetches all registered ticketing integrations (TicketWeb, Eventbrite).
    */
   async getIntegrations(): Promise<ApiResponse<TicketingIntegration[]>> {
     if (!isSupabaseConfigured()) {
-      return { success: true, data: this.getMockIntegrations() };
+      return { success: false, error: 'Supabase is not configured for ticketing integrations.' };
     }
 
     try {
@@ -43,8 +113,7 @@ class TicketingService {
 
       return { success: true, data: integrations };
     } catch (err: any) {
-      console.warn('Falling back to local integrations:', err.message);
-      return { success: true, data: this.getMockIntegrations() };
+      return { success: false, error: err.message || 'Unable to load ticketing integrations.' };
     }
   }
 
@@ -53,7 +122,7 @@ class TicketingService {
    */
   async saveIntegration(integration: Partial<TicketingIntegration> & { Platform: TicketingPlatform }): Promise<ApiResponse<boolean>> {
     if (!isSupabaseConfigured()) {
-      return { success: true, data: true };
+      return { success: false, error: 'Supabase is not configured for ticketing integrations.' };
     }
 
     try {
@@ -87,12 +156,12 @@ class TicketingService {
    */
   async getShowTicketingSummaries(): Promise<ApiResponse<ShowTicketingSummary[]>> {
     if (!isSupabaseConfigured()) {
-      return { success: true, data: this.getMockSummaries() };
+      return { success: false, error: 'Supabase is not configured for ticketing summaries.' };
     }
 
     try {
       // 1. Fetch shows
-      const { data: showsData, error: showsError } = await supabase
+      const { data: showsData, error: showsError, count: showCount } = await supabase
         .from('show_information')
         .select(`
           show_id,
@@ -100,22 +169,27 @@ class TicketingService {
           show_time,
           venue,
           status,
+          program_category,
           attendance_estimate,
           show_types (show_type_name)
-        `)
+        `, { count: 'exact' })
         .order('show_date', { ascending: false });
 
       if (showsError) throw showsError;
+      if (showCount == null || !showsData || showsData.length !== showCount) {
+        return { success: false, error: 'Unable to load the complete show list for ticketing.' };
+      }
 
       // 2. Fetch all show_ticketing rows
-      const { data: ticketData, error: ticketError } = await supabase
+      const { data: ticketData, error: ticketError, count: ticketCount } = await supabase
         .from('show_ticketing')
-        .select('*');
+        .select('*', { count: 'exact' });
 
       if (ticketError) {
-        // If table does not exist yet in Supabase, return mocks merged with real shows
-        console.warn('show_ticketing table query failed, using synthesized summaries:', ticketError.message);
-        return { success: true, data: this.synthesizeSummaries(showsData || []) };
+        return { success: false, error: `Unable to load show ticketing records: ${ticketError.message}` };
+      }
+      if (ticketCount == null || !ticketData || ticketData.length !== ticketCount) {
+        return { success: false, error: 'Unable to load all ticketing records.' };
       }
 
       // Group ticketing links by show_id
@@ -126,7 +200,50 @@ class TicketingService {
         ticketMap.get(sid)!.push(row);
       });
 
-      const summaries: ShowTicketingSummary[] = (showsData || []).map((show: any) => {
+      const salesShows = (showsData || []).filter((show: any) =>
+        show.program_category !== 'jtf_presents' &&
+        show.show_types?.show_type_name?.trim().toLowerCase() !== 'jtf presents'
+      );
+      const [potResult, confirmedResult] = await Promise.all([this.reviewSquareSales(), this.getConfirmedEventbriteLinks()]);
+      if (!potResult.success || !potResult.data) {
+        return { success: false, error: potResult.error || 'Unable to load unassigned Square sales.' };
+      }
+      if (!confirmedResult.success || !confirmedResult.data) {
+        return { success: false, error: confirmedResult.error || 'Unable to load confirmed Eventbrite links.' };
+      }
+      const confirmedLinks = new Map(confirmedResult.data.map((link) => [link.show_id, link]));
+      const potDates = new Set(potResult.data.items.map((item) => item.sale_date));
+      const potItems = new Map(potResult.data.items.map((item) => [item.item_id, item]));
+      const potByShow = new Map<number, { tickets: number; cents: number }>();
+      const assignedByItem = new Map<string, number>();
+      const showsById = new Map<number, any>(salesShows.map((show: any) => [Number(show.show_id), show]));
+      for (const allocation of potResult.data.allocations) {
+        const item = potItems.get(allocation.item_id);
+        const show = showsById.get(allocation.show_id);
+        if (!item || !show || show.show_date !== item.sale_date) continue;
+        assignedByItem.set(item.item_id, (assignedByItem.get(item.item_id) || 0) + allocation.quantity);
+        const total = potByShow.get(allocation.show_id) || { tickets: 0, cents: 0 };
+        total.tickets += allocation.quantity;
+        total.cents += allocation.amount_cents;
+        potByShow.set(allocation.show_id, total);
+      }
+      const showsByDate = new Map<string, number>();
+      salesShows.forEach((show: any) => {
+        const date = String(show.show_date);
+        showsByDate.set(date, (showsByDate.get(date) || 0) + 1);
+      });
+      const unassignedDates = new Set(potResult.data.items
+        .filter((item) => (assignedByItem.get(item.item_id) || 0) !== item.quantity)
+        .map((item) => item.sale_date));
+      const legacySquareDates = new Set(salesShows
+        .filter((show: any) => (showsByDate.get(String(show.show_date)) || 0) > 1 &&
+          !potDates.has(String(show.show_date)) &&
+          (ticketMap.get(Number(show.show_id)) || []).some((link) =>
+            link.platform === 'square' && (Number(link.sold_count || 0) !== 0 ||
+              Number(link.door_walkup_count || 0) !== 0 || Number(link.gross_revenue || 0) !== 0 ||
+              Number(link.door_walkup_revenue || 0) !== 0)))
+        .map((show: any) => String(show.show_date)));
+      const summaries: ShowTicketingSummary[] = salesShows.map((show: any) => {
         const sid = Number(show.show_id);
         const links = ticketMap.get(sid) || [];
 
@@ -137,10 +254,18 @@ class TicketingService {
 
         const twSold = Number(tw?.sold_count || 0);
         const twRev = Number(tw?.gross_revenue || 0);
-        const ebSold = Number(eb?.sold_count || 0);
-        const ebRev = Number(eb?.gross_revenue || 0);
-        const sqSold = Number(sq?.sold_count || 0);
-        const sqRev = Number(sq?.gross_revenue || 0);
+        const confirmed = confirmedLinks.get(sid);
+        const eventbriteLinkConfirmed = confirmed &&
+          confirmed.show_date === show.show_date && confirmed.show_time === show.show_time &&
+          confirmed.show_type_name === show.show_types?.show_type_name;
+        const eventbriteConfirmed = eventbriteLinkConfirmed && confirmed.last_synced_at !== null &&
+          confirmed.event_id === eb?.external_event_id;
+        const ebSold = eventbriteConfirmed ? Number(eb?.sold_count || 0) : 0;
+        const ebRev = eventbriteConfirmed ? Number(eb?.gross_revenue || 0) : 0;
+        const squareManaged = (showsByDate.get(String(show.show_date)) || 0) > 1 || potDates.has(String(show.show_date));
+        const squarePot = potByShow.get(sid);
+        const sqSold = squareManaged ? (squarePot?.tickets || 0) : Number(sq?.sold_count || 0);
+        const sqRev = squareManaged ? (squarePot?.cents || 0) / 100 : Number(sq?.gross_revenue || 0);
 
         const doorSold = Number(box?.door_walkup_count || 0);
         const doorRev = Number(box?.door_walkup_revenue || 0);
@@ -159,7 +284,15 @@ class TicketingService {
           Number(eb?.held_count || 0) +
           Number(sq?.held_count || 0) +
           Number(box?.held_count || 0);
-        const remaining = Math.max(0, totalCapacity - totalSold - totalHeld);
+        const reviewReasons: string[] = [];
+        if (!eventbriteLinkConfirmed) reviewReasons.push('Eventbrite link missing or unconfirmed');
+        else if (!eventbriteConfirmed) reviewReasons.push('Eventbrite link confirmed; sync required');
+        if (unassignedDates.has(String(show.show_date))) reviewReasons.push('Square sales need assignment');
+        if (legacySquareDates.has(String(show.show_date))) reviewReasons.push('Earlier Square totals need review');
+        if ([tw, eb, sq].filter((link) => Number(link?.held_count || 0) !== 0).length > 1) {
+          reviewReasons.push('Held seats need review');
+        }
+        const remaining = reviewReasons.length ? null : Math.max(0, totalCapacity - totalSold - totalHeld);
 
         const platforms: TicketingPlatform[] = [];
         if (tw) platforms.push('ticketweb');
@@ -168,7 +301,7 @@ class TicketingService {
         if (box) platforms.push('box_office');
 
         let status: 'open' | 'paused' | 'sold_out' | 'closed' = 'open';
-        if (remaining <= 0) status = 'sold_out';
+        if (remaining !== null && remaining <= 0) status = 'sold_out';
         else if (
           tw?.ticket_status === 'paused' ||
           eb?.ticket_status === 'paused' ||
@@ -195,7 +328,10 @@ class TicketingService {
           TicketWebEventUrl: tw?.external_event_url,
           EventbriteSold: ebSold,
           EventbriteRevenue: ebRev,
-          EventbriteEventUrl: eb?.external_event_url,
+          EventbritePreviousSales: eb && !eventbriteConfirmed
+            ? { sold: Number(eb.sold_count || 0), revenue: Number(eb.gross_revenue || 0) }
+            : undefined,
+          EventbriteEventUrl: eventbriteLinkConfirmed ? `https://www.eventbrite.com/e/${encodeURIComponent(confirmed.event_id)}` : undefined,
           SquareSold: sqSold,
           SquareRevenue: sqRev,
           SquareEventUrl: sq?.external_event_url,
@@ -203,6 +339,7 @@ class TicketingService {
           DoorWalkupRevenue: doorRev,
           CheckedInCount: checkedIn,
           RemainingCapacity: remaining,
+          SalesReviewReasons: reviewReasons,
           TicketStatus: status,
           PlatformsLinked: platforms,
           AutoBalanceEnabled: Boolean(autoBalance),
@@ -211,8 +348,7 @@ class TicketingService {
 
       return { success: true, data: summaries };
     } catch (err: any) {
-      console.warn('Error fetching summaries, using fallback:', err.message);
-      return { success: true, data: this.getMockSummaries() };
+      return { success: false, error: err.message || 'Unable to load ticketing summaries.' };
     }
   }
 
@@ -231,7 +367,7 @@ class TicketingService {
     }
   ): Promise<ApiResponse<boolean>> {
     if (!isSupabaseConfigured()) {
-      return { success: true, data: true };
+      return { success: false, error: 'Supabase is not configured for ticketing updates.' };
     }
 
     try {
@@ -252,76 +388,6 @@ class TicketingService {
 
       if (error) throw error;
       return { success: true, data: true };
-    } catch (err: any) {
-      return { success: false, error: err.message };
-    }
-  }
-
-  /**
-   * Auto-balances ticket availability across all online platforms (TicketWeb, Eventbrite, Square)
-   * based on a unified show capacity ceiling minus combined tickets sold.
-   *
-   * E.g. If total limit is 50, and 1 ticket sells on Eventbrite, all platforms calculate
-   * and display 49 available tickets (remaining pooled capacity).
-   */
-  async autoBalanceShowPlatforms(
-    showId: number,
-    sharedCapacity: number,
-    heldCount: number,
-    autoBalanceEnabled: boolean = true
-  ): Promise<ApiResponse<{ availablePerPlatform: number; remainingTotal: number }>> {
-    if (!isSupabaseConfigured()) {
-      return {
-        success: true,
-        data: { availablePerPlatform: sharedCapacity, remainingTotal: sharedCapacity },
-      };
-    }
-
-    try {
-      // 1. Fetch current sales across all platforms for this show
-      const { data: records, error: fetchErr } = await supabase
-        .from('show_ticketing')
-        .select('platform, sold_count, door_walkup_count')
-        .eq('show_id', showId);
-
-      if (fetchErr) throw fetchErr;
-
-      let totalSold = 0;
-      (records || []).forEach((r) => {
-        const sold = Number(r.sold_count || 0);
-        const door = Number(r.door_walkup_count || 0);
-        totalSold += Math.max(sold, door);
-      });
-
-      const remainingAvailable = Math.max(0, sharedCapacity - totalSold - heldCount);
-      const newStatus = remainingAvailable === 0 ? 'sold_out' : 'open';
-
-      // 2. Broadcast the shared capacity and auto-balance status to each active platform
-      const platforms: TicketingPlatform[] = ['ticketweb', 'eventbrite', 'square'];
-      const updates = platforms.map((p) =>
-        supabase.from('show_ticketing').upsert(
-          {
-            show_id: showId,
-            platform: p,
-            total_capacity: sharedCapacity,
-            held_count: heldCount,
-            ticket_status: newStatus,
-            auto_balance_enabled: autoBalanceEnabled,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'show_id,platform' }
-        )
-      );
-
-      await Promise.all(updates);
-
-      return {
-        success: true,
-        data: {
-          availablePerPlatform: remainingAvailable,
-          remainingTotal: remainingAvailable,
-        },
-      };
     } catch (err: any) {
       return { success: false, error: err.message };
     }
@@ -365,258 +431,169 @@ class TicketingService {
   }
 
   /**
-   * Triggers a live sync with Eventbrite and Square APIs.
-   * If credentials are saved, fetches live orders and attendees from Eventbrite and
-   * door sales from Square, matching them to shows in show_information and persisting to show_ticketing.
+   * Runs ticketing syncs without exposing integration credentials to the caller.
    */
-  async triggerPlatformSync(platform?: TicketingPlatform): Promise<ApiResponse<{ syncedShows: number; message: string }>> {
+  async syncTicketingSales(platform?: TicketingPlatform): Promise<ApiResponse<{ syncedShows: number; message: string; hasWarnings: boolean }>> {
     if (!isSupabaseConfigured()) {
-      return {
-        success: true,
-        data: {
-          syncedShows: 0,
-          message: 'Supabase is not configured; running in mock mode.',
-        },
-      };
+      return { success: false, error: 'Supabase is not configured for ticketing sync.' };
+    }
+
+    if (platform === 'ticketweb' || platform === 'box_office') {
+      return { success: false, error: `${platform} synchronization is not configured.` };
+    }
+
+    const targets = platform ? [platform] : ['eventbrite', 'square'];
+    const messages: string[] = [];
+    const errors: string[] = [];
+    let syncedShows = 0;
+    let hasWarnings = false;
+    for (const target of targets) {
+      try {
+        const { data, error } = await supabase.functions.invoke<{
+          success: boolean;
+          syncedShows: number;
+          message: string;
+          skipped?: boolean;
+          skippedEvents?: number;
+          missingConfirmedEvents?: number;
+        }>(`sync-${target}-sales`, { method: 'POST' });
+        if (error) throw error;
+        if (!data?.success || !Number.isFinite(data.syncedShows) || typeof data.message !== 'string') {
+          throw new Error('The sync returned an invalid response.');
+        }
+        if ((data.skipped !== undefined && typeof data.skipped !== 'boolean') ||
+            (data.skippedEvents !== undefined && (!Number.isSafeInteger(data.skippedEvents) || data.skippedEvents < 0)) ||
+            (data.missingConfirmedEvents !== undefined && (!Number.isSafeInteger(data.missingConfirmedEvents) || data.missingConfirmedEvents < 0))) {
+          throw new Error('The sync returned an invalid response.');
+        }
+        syncedShows += data.syncedShows;
+        hasWarnings ||= data.skipped === true || (data.skippedEvents ?? 0) > 0 || (data.missingConfirmedEvents ?? 0) > 0;
+        messages.push(data.message);
+      } catch (error) {
+        errors.push(`${target}: ${await ticketingFunctionError(error, 'Sync failed.')}`);
+      }
+    }
+    if (errors.length) {
+      return { success: false, error: [...messages, ...errors].join(' ') };
+    }
+    return { success: true, data: { syncedShows, message: messages.join(' '), hasWarnings } };
+  }
+
+  async reviewEventbriteLinks(): Promise<ApiResponse<EventbriteLinkReview>> {
+    if (!isSupabaseConfigured()) {
+      return { success: false, error: 'Supabase is not configured for Eventbrite review.' };
     }
 
     try {
-      const integrationsRes = await this.getIntegrations();
-      const integrations = integrationsRes.data || [];
-      const ebConfig = integrations.find((i) => i.Platform === 'eventbrite');
-      const sqConfig = integrations.find((i) => i.Platform === 'square');
-
-      // Fetch all scheduled shows from Supabase to match by date
-      const { data: shows, error: showsErr } = await supabase
-        .from('show_information')
-        .select('show_id, show_date, show_time, venue, show_types(show_type_name)')
-        .order('show_date', { ascending: false });
-
-      if (showsErr) throw showsErr;
-
-      let syncedCount = 0;
-      const now = new Date().toISOString();
-
-      // ==========================================
-      // 1. LIVE EVENTBRITE SYNC
-      // ==========================================
-      if ((!platform || platform === 'eventbrite') && ebConfig?.ApiKey && ebConfig.OrganizationId) {
-        try {
-          const ebHeaders = { Authorization: `Bearer ${ebConfig.ApiKey}` };
-          const orgId = ebConfig.OrganizationId.trim();
-
-          // Fetch organization events
-          const ebEventsRes = await fetch(
-            `https://www.eventbriteapi.com/v3/organizations/${orgId}/events/?status=all&page_size=100`,
-            { headers: ebHeaders }
-          );
-
-          if (!ebEventsRes.ok) {
-            const errBody = await ebEventsRes.text();
-            throw new Error(`Eventbrite API returned ${ebEventsRes.status}: ${errBody}`);
-          }
-
-          const ebEventsData = await ebEventsRes.json();
-          const ebEvents: any[] = ebEventsData.events || [];
-
-          // Helper to normalize show names for matching
-          const normalizeTitle = (t?: string) =>
-            (t || '')
-              .toLowerCase()
-              .replace(/[^a-z0-9]/g, '');
-
-          // Helper to parse HH:MM from time or ISO string
-          const parseMinutes = (timeOrIso?: string): number | null => {
-            if (!timeOrIso) return null;
-            // Matches "21:30" or "2026-09-25T21:30:00"
-            const match = timeOrIso.match(/(\d{1,2}):(\d{2})/);
-            if (!match) return null;
-            return parseInt(match[1], 10) * 60 + parseInt(match[2], 10);
-          };
-
-          // Map events by date, time, and name to find the best match
-          for (const ev of ebEvents) {
-            const evLocalDate = ev.start?.local ? ev.start.local.substring(0, 10) : null;
-            if (!evLocalDate) continue;
-
-            // Find all candidate shows on this date
-            const dateShows = (shows || []).filter((s) => s.show_date === evLocalDate);
-            if (dateShows.length === 0) continue;
-
-            let matchingShow: any = null;
-
-            if (dateShows.length === 1) {
-              matchingShow = dateShows[0];
-            } else {
-              // Multiple shows on this date: score by name match and start time
-              const evNameNorm = normalizeTitle(ev.name?.text);
-              const evMinutes = parseMinutes(ev.start?.local);
-
-              let bestScore = -1;
-              for (const s of dateShows) {
-                let score = 0;
-                const showTypeNameNorm = normalizeTitle(s.show_types?.show_type_name);
-
-                // Check title inclusion
-                if (showTypeNameNorm && evNameNorm) {
-                  if (
-                    evNameNorm.includes(showTypeNameNorm) ||
-                    showTypeNameNorm.includes(evNameNorm)
-                  ) {
-                    score += 50;
-                  }
-                  // Common synonyms / abbreviations
-                  if (
-                    (showTypeNameNorm.includes('fnl') || showTypeNameNorm.includes('fridaynight')) &&
-                    evNameNorm.includes('fridaynight')
-                  ) {
-                    score += 40;
-                  }
-                  if (
-                    (showTypeNameNorm.includes('bigshow') || showTypeNameNorm.includes('thebigshow')) &&
-                    evNameNorm.includes('bigshow')
-                  ) {
-                    score += 40;
-                  }
-                  if (
-                    (showTypeNameNorm.includes('spanish') || showTypeNameNorm.includes('dale')) &&
-                    (evNameNorm.includes('spanish') || evNameNorm.includes('dale') || evNameNorm.includes('impro'))
-                  ) {
-                    score += 40;
-                  }
-                  if (
-                    showTypeNameNorm.includes('death') &&
-                    evNameNorm.includes('death')
-                  ) {
-                    score += 40;
-                  }
-                  if (
-                    showTypeNameNorm.includes('musical') &&
-                    evNameNorm.includes('musical')
-                  ) {
-                    score += 40;
-                  }
-                }
-
-                // Check time proximity
-                const showMinutes = parseMinutes(s.show_time);
-                if (evMinutes !== null && showMinutes !== null) {
-                  const diffMinutes = Math.abs(evMinutes - showMinutes);
-                  if (diffMinutes === 0) {
-                    score += 30;
-                  } else if (diffMinutes <= 30) {
-                    score += 20;
-                  } else if (diffMinutes <= 60) {
-                    score += 10;
-                  }
-                }
-
-                if (score > bestScore) {
-                  bestScore = score;
-                  matchingShow = s;
-                }
-              }
-            }
-
-            if (!matchingShow) continue;
-
-            // Fetch order/attendee numbers for this specific event
-            let soldCount = 0;
-            let grossRevenue = 0;
-
-            try {
-              const ordersRes = await fetch(
-                `https://www.eventbriteapi.com/v3/events/${ev.id}/orders/`,
-                { headers: ebHeaders }
-              );
-              if (ordersRes.ok) {
-                const ordersJson = await ordersRes.json();
-                (ordersJson.orders || []).forEach((o: any) => {
-                  grossRevenue += Number(o.costs?.gross?.major_value || 0);
-                });
-              }
-
-              // Fetch attendees for true ticket count
-              const attendeesRes = await fetch(
-                `https://www.eventbriteapi.com/v3/events/${ev.id}/attendees/`,
-                { headers: ebHeaders }
-              );
-              if (attendeesRes.ok) {
-                const attendeesJson = await attendeesRes.json();
-                soldCount = attendeesJson.attendees?.length || 0;
-              }
-            } catch (fetchErr) {
-              console.warn(`Could not fetch orders for Eventbrite event ${ev.id}:`, fetchErr);
-            }
-
-            // Upsert into show_ticketing
-            await supabase.from('show_ticketing').upsert(
-              {
-                show_id: matchingShow.show_id,
-                platform: 'eventbrite',
-                external_event_id: String(ev.id),
-                external_event_url: ev.url || '',
-                total_capacity: ev.capacity || 100,
-                sold_count: soldCount,
-                gross_revenue: Math.round(grossRevenue * 100) / 100,
-                ticket_status: ev.status === 'completed' ? 'closed' : 'open',
-                updated_at: now,
-              },
-              { onConflict: 'show_id,platform' }
-            );
-
-            syncedCount++;
-          }
-
-          // Mark integration as successful
-          await supabase
-            .from('ticketing_integrations')
-            .update({ last_synced_at: now, sync_status: 'success', sync_error: null })
-            .eq('platform', 'eventbrite');
-        } catch (ebErr: any) {
-          console.error('Eventbrite sync error:', ebErr);
-          await supabase
-            .from('ticketing_integrations')
-            .update({ last_synced_at: now, sync_status: 'error', sync_error: ebErr.message })
-            .eq('platform', 'eventbrite');
-        }
+      const { data, error } = await supabase.functions.invoke<EventbriteLinkReview & { success: boolean }>(
+        'sync-eventbrite-sales',
+        { method: 'POST', body: { mode: 'review' } }
+      );
+      if (error) throw error;
+      if (!data?.success || !Array.isArray(data.events) || !Array.isArray(data.missingEvents)) {
+        return { success: false, error: 'Eventbrite review returned an invalid response.' };
       }
+      return { success: true, data: { events: data.events, missingEvents: data.missingEvents } };
+    } catch (error) {
+      return { success: false, error: await ticketingFunctionError(error, 'Unable to review Eventbrite links.') };
+    }
+  }
 
-      // ==========================================
-      // 2. LIVE SQUARE DOOR POS SYNC
-      // ==========================================
-      if ((!platform || platform === 'square') && sqConfig?.ApiKey && sqConfig.LocationId) {
-        try {
-          // Invoke the secure Supabase Edge Function to avoid client-side browser CORS restrictions
-          const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('sync-square-sales', {
-            method: 'POST',
-          });
-
-          if (edgeErr) {
-            throw edgeErr;
-          }
-
-          if (edgeData?.syncedShows) {
-            syncedCount += Number(edgeData.syncedShows);
-          }
-        } catch (sqErr: any) {
-          console.error('Square sync error:', sqErr);
-          await supabase
-            .from('ticketing_integrations')
-            .update({ last_synced_at: now, sync_status: 'error', sync_error: sqErr.message })
-            .eq('platform', 'square');
-        }
-      }
-
-      return {
-        success: true,
-        data: {
-          syncedShows: syncedCount,
-          message: `Live sync completed. Updated ${syncedCount} show platform records from Eventbrite & Square.`,
+  async confirmEventbriteLink(event: EventbriteReviewEvent, show: EventbriteReviewShow): Promise<ApiResponse<boolean>> {
+    if (!isSupabaseConfigured()) {
+      return { success: false, error: 'Supabase is not configured for Eventbrite confirmation.' };
+    }
+    if (!event.startsAt) return { success: false, error: 'The Eventbrite event has no start time.' };
+    try {
+      const { data, error } = await supabase.functions.invoke<{ success: boolean }>('sync-eventbrite-sales', {
+        method: 'POST',
+        body: {
+          mode: 'confirm', eventId: event.eventId, eventName: event.name, eventStart: event.startsAt,
+          showId: show.showId, showDate: show.date, showTime: show.time, showName: show.name,
+          existingEventId: show.existingEventId, confirmedEventId: show.confirmedEventId,
         },
-      };
-    } catch (err: any) {
-      return { success: false, error: err.message };
+      });
+      if (error) throw error;
+      if (!data?.success) return { success: false, error: 'Eventbrite confirmation returned an invalid response.' };
+      return { success: true, data: true };
+    } catch (error) {
+      return { success: false, error: await ticketingFunctionError(error, 'Unable to confirm Eventbrite link.') };
+    }
+  }
+
+  async getConfirmedEventbriteLinks(): Promise<ApiResponse<EventbriteConfirmedSummary[]>> {
+    if (!isSupabaseConfigured()) return { success: false, error: 'Supabase is not configured for Eventbrite links.' };
+    try {
+      const { data, error } = await supabase.functions.invoke<{ success: boolean; links: EventbriteConfirmedSummary[] }>(
+        'sync-eventbrite-sales', { method: 'POST', body: { mode: 'summary' } }
+      );
+      if (error) throw error;
+      if (!data?.success || !Array.isArray(data.links) || data.links.some((link) =>
+        !Number.isSafeInteger(link.show_id) || !link.event_id || !link.show_date ||
+        typeof link.show_type_name !== 'string' ||
+        (link.last_synced_at !== null && (typeof link.last_synced_at !== 'string' ||
+          !Number.isFinite(Date.parse(link.last_synced_at)))))) {
+        return { success: false, error: 'Eventbrite link summary returned invalid data.' };
+      }
+      return { success: true, data: data.links };
+    } catch (error) {
+      return { success: false, error: await ticketingFunctionError(error, 'Unable to load confirmed Eventbrite links.') };
+    }
+  }
+
+  async reviewSquareSales(): Promise<ApiResponse<SquarePotReview>> {
+    if (!isSupabaseConfigured()) {
+      return { success: false, error: 'Supabase is not configured for Square review.' };
+    }
+    try {
+      const { data, error } = await supabase.functions.invoke<SquarePotReview & { success: boolean }>(
+        'sync-square-sales', { method: 'POST', body: { mode: 'review' } }
+      );
+      if (error) throw error;
+      if (!data?.success || !Array.isArray(data.items) || !Array.isArray(data.allocations) ||
+          data.items.some((item) => !item.item_id || !item.sale_date || !item.revision ||
+            !Number.isSafeInteger(item.quantity) || item.quantity <= 0 ||
+            !Number.isSafeInteger(item.amount_cents) || item.amount_cents < 0) ||
+          data.allocations.some((allocation) => !allocation.item_id ||
+            !Number.isSafeInteger(allocation.show_id) || !Number.isSafeInteger(allocation.quantity) ||
+            allocation.quantity <= 0 || !Number.isSafeInteger(allocation.amount_cents) || allocation.amount_cents < 0)) {
+        return { success: false, error: 'Square review returned invalid sales data.' };
+      }
+      return { success: true, data: { items: data.items, allocations: data.allocations } };
+    } catch (error) {
+      return { success: false, error: await ticketingFunctionError(error, 'Unable to review Square sales.') };
+    }
+  }
+
+  async allocateSquareSales(item: SquarePotItem, allocations: { show_id: number; quantity: number }[]): Promise<ApiResponse<boolean>> {
+    if (!isSupabaseConfigured()) return { success: false, error: 'Supabase is not configured for Square allocation.' };
+    try {
+      const { data, error } = await supabase.functions.invoke<{ success: boolean }>('sync-square-sales', {
+        method: 'POST', body: { mode: 'allocate', itemId: item.item_id, revision: item.revision, allocations },
+      });
+      if (error) throw error;
+      if (!data?.success) return { success: false, error: 'Square allocation returned an invalid response.' };
+      return { success: true, data: true };
+    } catch (error) {
+      return { success: false, error: await ticketingFunctionError(error, 'Unable to save Square allocation.') };
+    }
+  }
+
+  async unconfirmEventbriteLink(show: EventbriteReviewShow): Promise<ApiResponse<boolean>> {
+    if (!isSupabaseConfigured()) {
+      return { success: false, error: 'Supabase is not configured for Eventbrite confirmation.' };
+    }
+    if (!show.confirmedEventId) return { success: false, error: 'The show has no confirmed Eventbrite link.' };
+    try {
+      const { data, error } = await supabase.functions.invoke<{ success: boolean }>('sync-eventbrite-sales', {
+        method: 'POST',
+        body: { mode: 'unconfirm', showId: show.showId, eventId: show.confirmedEventId },
+      });
+      if (error) throw error;
+      if (!data?.success) return { success: false, error: 'Eventbrite confirmation returned an invalid response.' };
+      return { success: true, data: true };
+    } catch (error) {
+      return { success: false, error: await ticketingFunctionError(error, 'Unable to remove Eventbrite confirmation.') };
     }
   }
 
@@ -657,7 +634,7 @@ class TicketingService {
       doorRevenue += s.DoorWalkupRevenue;
       doorSold += s.DoorWalkupCount;
 
-      if (s.TicketStatus === 'sold_out' || s.RemainingCapacity <= 0) {
+      if (s.RemainingCapacity !== null && (s.TicketStatus === 'sold_out' || s.RemainingCapacity <= 0)) {
         soldOutShowsCount++;
       }
 

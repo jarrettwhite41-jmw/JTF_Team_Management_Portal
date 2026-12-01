@@ -8,6 +8,8 @@ import {
   TicketingPlatform,
 } from '../types';
 import { ticketingService } from '../services/ticketingService';
+import { EventbriteLinkReview } from '../components/ticketing/EventbriteLinkReview';
+import { SquareUnassignedSales } from '../components/ticketing/SquareUnassignedSales';
 
 type TabView = 'shows' | 'analytics' | 'boxoffice' | 'settings';
 type PlatformFilter = 'all' | 'ticketweb' | 'eventbrite' | 'square';
@@ -18,7 +20,9 @@ export const TicketingManagement: React.FC = () => {
   const [integrations, setIntegrations] = useState<TicketingIntegration[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [showEventbriteReview, setShowEventbriteReview] = useState(false);
+  const [showSquareReview, setShowSquareReview] = useState(false);
+  const [message, setMessage] = useState<{ type: 'success' | 'error' | 'warning'; text: string } | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -30,10 +34,8 @@ export const TicketingManagement: React.FC = () => {
   const [editingShow, setEditingShow] = useState<ShowTicketingSummary | null>(null);
   const [editCapacity, setEditCapacity] = useState<number>(100);
   const [editHeld, setEditHeld] = useState<number>(0);
-  const [editAutoBalance, setEditAutoBalance] = useState<boolean>(true);
   const [editStatus, setEditStatus] = useState<'open' | 'paused' | 'sold_out' | 'closed'>('open');
   const [editTWUrl, setEditTWUrl] = useState('');
-  const [editEBUrl, setEditEBUrl] = useState('');
   const [editSQUrl, setEditSQUrl] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
@@ -53,6 +55,7 @@ export const TicketingManagement: React.FC = () => {
   const [sqLocationId, setSqLocationId] = useState('');
   const [sqAppId, setSqAppId] = useState('');
   const [isSavingSettings, setIsSavingSettings] = useState(false);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   const loadAllData = async () => {
     setIsLoading(true);
@@ -69,6 +72,7 @@ export const TicketingManagement: React.FC = () => {
       }
 
       if (intRes.success && intRes.data) {
+        setSettingsLoaded(true);
         setIntegrations(intRes.data);
         const eb = intRes.data.find((i) => i.Platform === 'eventbrite');
         const tw = intRes.data.find((i) => i.Platform === 'ticketweb');
@@ -86,8 +90,12 @@ export const TicketingManagement: React.FC = () => {
           setSqLocationId(sq.LocationId || '');
           setSqAppId(sq.ApplicationId || '');
         }
+      } else {
+        setSettingsLoaded(false);
+        setMessage({ type: 'error', text: intRes.error || 'Failed to load ticketing integration settings.' });
       }
     } catch (err: any) {
+      setSettingsLoaded(false);
       setMessage({ type: 'error', text: 'Unexpected error loading ticketing data.' });
     } finally {
       setIsLoading(false);
@@ -102,15 +110,34 @@ export const TicketingManagement: React.FC = () => {
     return ticketingService.computeOverviewStats(summaries);
   }, [summaries]);
 
+  const previousEventbriteSales = useMemo(() => {
+    const previous = summaries.filter((show) => show.EventbritePreviousSales);
+    return {
+      count: previous.length,
+      sold: previous.reduce((total, show) => total + (show.EventbritePreviousSales?.sold || 0), 0),
+      revenue: previous.reduce((total, show) => total + (show.EventbritePreviousSales?.revenue || 0), 0),
+    };
+  }, [summaries]);
+
+  const hasAmbiguousSquareDates = useMemo(() => {
+    const dates = new Set<string>();
+    return summaries.some((show) => {
+      if (dates.has(show.ShowDate)) return true;
+      dates.add(show.ShowDate);
+      return false;
+    });
+  }, [summaries]);
+
   const handleSyncAll = async (platform?: TicketingPlatform) => {
     setIsSyncing(true);
     setMessage(null);
     try {
-      const res = await ticketingService.triggerPlatformSync(platform);
+      const res = await ticketingService.syncTicketingSales(platform);
       if (res.success && res.data) {
-        setMessage({ type: 'success', text: res.data.message });
+        setMessage({ type: res.data.hasWarnings ? 'warning' : 'success', text: res.data.message });
         await loadAllData();
       } else {
+        await loadAllData();
         setMessage({ type: 'error', text: res.error || 'Sync failed.' });
       }
     } catch {
@@ -122,42 +149,38 @@ export const TicketingManagement: React.FC = () => {
 
   const handleSaveShowEdit = async () => {
     if (!editingShow) return;
+    if (!Number.isSafeInteger(editCapacity) || editCapacity < 0 ||
+        !Number.isSafeInteger(editHeld) || editHeld < 0 || editHeld > editCapacity) {
+      setMessage({ type: 'error', text: 'Enter whole, nonnegative capacity and held counts; held seats cannot exceed capacity.' });
+      return;
+    }
     setIsSavingEdit(true);
     try {
-      await Promise.all([
+      const results = await Promise.all([
         ticketingService.updateShowCapacity(editingShow.ShowID, 'ticketweb', {
           totalCapacity: editCapacity,
           heldCount: editHeld,
           ticketStatus: editStatus,
           externalEventUrl: editTWUrl,
-          autoBalanceEnabled: editAutoBalance,
         }),
         ticketingService.updateShowCapacity(editingShow.ShowID, 'eventbrite', {
           totalCapacity: editCapacity,
-          heldCount: editHeld,
+          heldCount: 0,
           ticketStatus: editStatus,
-          externalEventUrl: editEBUrl,
-          autoBalanceEnabled: editAutoBalance,
         }),
         ticketingService.updateShowCapacity(editingShow.ShowID, 'square', {
           totalCapacity: editCapacity,
-          heldCount: editHeld,
+          heldCount: 0,
           ticketStatus: editStatus,
           externalEventUrl: editSQUrl,
-          autoBalanceEnabled: editAutoBalance,
         }),
       ]);
-
-      if (editAutoBalance) {
-        await ticketingService.autoBalanceShowPlatforms(
-          editingShow.ShowID,
-          editCapacity,
-          editHeld,
-          editAutoBalance
-        );
+      const failures = results.filter((result) => !result.success);
+      if (failures.length) {
+        setMessage({ type: 'error', text: `Some changes may have saved, but ticketing updates failed: ${failures.map((result) => result.error || 'Unknown error').join('; ')}` });
+        return;
       }
-
-      setMessage({ type: 'success', text: `Capacity & live auto-balance updated for Show #${editingShow.ShowID}.` });
+      setMessage({ type: 'success', text: `Portal ticketing settings updated for Show #${editingShow.ShowID}. Provider availability was not changed.` });
       setEditingShow(null);
       await loadAllData();
     } catch (err: any) {
@@ -197,20 +220,26 @@ export const TicketingManagement: React.FC = () => {
   };
 
   const handleSaveSettings = async () => {
+    if (!settingsLoaded) {
+      setMessage({ type: 'error', text: 'Ticketing settings could not be loaded. Refresh before saving.' });
+      return;
+    }
     setIsSavingSettings(true);
     try {
-      await Promise.all([
+      const results = await Promise.all([
         ticketingService.saveIntegration({
           Platform: 'eventbrite',
           ApiKey: ebApiKey,
           OrganizationId: ebOrgId,
           IsActive: Boolean(ebApiKey),
+          Settings: integrations.find((item) => item.Platform === 'eventbrite')?.Settings,
         }),
         ticketingService.saveIntegration({
           Platform: 'ticketweb',
           ApiKey: twApiKey,
           VenueId: twVenueId,
           IsActive: Boolean(twApiKey),
+          Settings: integrations.find((item) => item.Platform === 'ticketweb')?.Settings,
         }),
         ticketingService.saveIntegration({
           Platform: 'square',
@@ -218,9 +247,15 @@ export const TicketingManagement: React.FC = () => {
           LocationId: sqLocationId,
           ApplicationId: sqAppId,
           IsActive: Boolean(sqApiKey || sqLocationId),
+          Settings: integrations.find((item) => item.Platform === 'square')?.Settings,
         }),
       ]);
 
+      const failures = results.filter((result) => !result.success);
+      if (failures.length) {
+        setMessage({ type: 'error', text: `Some settings may have saved, but updates failed: ${failures.map((result) => result.error || 'Unknown error').join('; ')}` });
+        return;
+      }
       setMessage({ type: 'success', text: 'Ticketing API settings saved successfully.' });
       await loadAllData();
     } catch (err: any) {
@@ -244,7 +279,7 @@ export const TicketingManagement: React.FC = () => {
       }
 
       // Status filter
-      if (statusFilter !== 'all' && s.TicketStatus !== statusFilter) {
+      if (statusFilter !== 'all' && (s.RemainingCapacity === null || s.TicketStatus !== statusFilter)) {
         return false;
       }
 
@@ -254,8 +289,10 @@ export const TicketingManagement: React.FC = () => {
 
       // Platform isolation filter (when isolating individual platform)
       if (platformView === 'ticketweb' && s.TicketWebSold === 0 && !s.TicketWebEventUrl) return false;
-      if (platformView === 'eventbrite' && s.EventbriteSold === 0 && !s.EventbriteEventUrl) return false;
-      if (platformView === 'square' && s.SquareSold === 0 && !s.SquareEventUrl) return false;
+      if (platformView === 'eventbrite' && s.EventbriteSold === 0 && !s.EventbriteEventUrl &&
+          !s.SalesReviewReasons?.some((reason) => reason.startsWith('Eventbrite'))) return false;
+      if (platformView === 'square' && s.SquareSold === 0 && !s.SquareEventUrl &&
+          !s.SalesReviewReasons?.some((reason) => reason === 'Square sales need assignment' || reason === 'Earlier Square totals need review')) return false;
 
       return true;
     });
@@ -284,14 +321,30 @@ export const TicketingManagement: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button type="button" onClick={() => setShowSquareReview(true)}
+            className="px-4 py-2 border border-amber-300 rounded-lg text-sm font-medium text-amber-800 hover:bg-amber-50">
+            Unassigned Square sales
+          </button>
+          <button type="button" onClick={() => setShowEventbriteReview(true)}
+            className="px-4 py-2 border border-orange-300 rounded-lg text-sm font-medium text-orange-800 hover:bg-orange-50">
+            Review Eventbrite links
+          </button>
           <div className="flex items-center gap-1.5 bg-slate-100 px-3 py-1.5 rounded-lg border border-slate-200 text-xs">
             <span className="flex h-2 w-2 relative">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
               <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
             </span>
-            <span className="font-semibold text-slate-700">TicketWeb, Eventbrite & Square</span>
+            <span className="font-semibold text-slate-700">Eventbrite & Square sync</span>
           </div>
 
+          <button
+            type="button"
+            onClick={() => handleSyncAll('eventbrite')}
+            disabled={isSyncing}
+            className="inline-flex items-center gap-2 px-4 py-2 border border-orange-300 rounded-lg text-sm font-medium text-orange-800 hover:bg-orange-50 disabled:opacity-50"
+          >
+            {isSyncing ? 'Syncing...' : 'Sync Eventbrite'}
+          </button>
           <button
             type="button"
             onClick={() => handleSyncAll()}
@@ -304,7 +357,20 @@ export const TicketingManagement: React.FC = () => {
         </div>
       </div>
 
-      {message && <Message type={message.type} text={message.text} onDismiss={() => setMessage(null)} />}
+      {message && <Message type={message.type} message={message.text} onClose={() => setMessage(null)} />}
+      {showEventbriteReview && <EventbriteLinkReview onClose={() => { setShowEventbriteReview(false); void loadAllData(); }} />}
+      {showSquareReview && <SquareUnassignedSales shows={summaries} onClose={() => setShowSquareReview(false)} onChanged={() => void loadAllData()} />}
+      <p className="rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm text-orange-900">
+        Totals include only known sales and may be incomplete. Remaining capacity is unavailable when links or Square sales need review.
+        Eventbrite links must be confirmed. Previously recorded Eventbrite figures are unverified and excluded from totals and capacity; they may belong to a different event.
+        Provider availability is not automatically balanced.
+      </p>
+      {hasAmbiguousSquareDates && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          Only manually assigned Square sales are shown for dates with multiple theater shows.
+          Earlier sales records are preserved and may still need review after assignments.
+        </p>
+      )}
 
       {/* KPI Overview Cards with Individual Platform Selectors */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3.5">
@@ -322,7 +388,7 @@ export const TicketingManagement: React.FC = () => {
         >
           <div className="flex items-center justify-between">
             <p className={`text-xs font-semibold uppercase tracking-wider ${platformView === 'all' ? 'text-slate-300' : 'text-slate-500'}`}>
-              Total Gross
+              Known Gross
             </p>
             <span className="text-emerald-400 font-bold">💵</span>
           </div>
@@ -330,7 +396,7 @@ export const TicketingManagement: React.FC = () => {
             ${stats.totalGrossRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </p>
           <p className={`text-xs mt-1.5 ${platformView === 'all' ? 'text-slate-300' : 'text-slate-500'}`}>
-            {stats.totalTicketsSold.toLocaleString()} total tickets ({stats.overallFillRate}% full)
+            {stats.totalTicketsSold.toLocaleString()} known tickets ({stats.overallFillRate}% of capacity)
           </p>
         </div>
 
@@ -384,6 +450,11 @@ export const TicketingManagement: React.FC = () => {
           <p className="text-xs text-slate-500 mt-1.5">
             <span className="font-semibold text-slate-700">{stats.eventbriteSold}</span> tickets sold
           </p>
+          {previousEventbriteSales.count > 0 && (
+            <p className="text-xs text-amber-800 mt-1.5">
+              Previously recorded, unverified: {previousEventbriteSales.sold} tickets / ${previousEventbriteSales.revenue.toLocaleString()} (excluded from totals)
+            </p>
+          )}
         </div>
 
         {/* Square (Door Sales) Box */}
@@ -635,7 +706,7 @@ export const TicketingManagement: React.FC = () => {
 
                           <td className="py-3.5 px-4 min-w-[170px]">
                             <div className="flex items-center justify-between text-xs mb-1">
-                              <span className="font-bold text-slate-800">{show.TotalSold} / {show.TotalCapacity}</span>
+                              <span className="font-bold text-slate-800">{show.TotalSold} known / {show.TotalCapacity}</span>
                               <span className="text-slate-500">{fillPct}%</span>
                             </div>
                             <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
@@ -647,13 +718,9 @@ export const TicketingManagement: React.FC = () => {
                               />
                             </div>
                             <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1.5">
-                              <span>{show.RemainingCapacity} remaining ({show.TotalHeld} held)</span>
-                              {show.AutoBalanceEnabled !== false && (
-                                <span className="inline-flex items-center px-1 py-0.2 rounded text-[9px] font-semibold bg-emerald-100 text-emerald-800">
-                                  Auto-balanced
-                                </span>
-                              )}
+                              <span>{show.RemainingCapacity === null ? 'Availability needs review' : `${show.RemainingCapacity} remaining (${show.TotalHeld} held)`}</span>
                             </div>
+                            {!!show.SalesReviewReasons?.length && <div className="text-[11px] text-amber-800">{show.SalesReviewReasons.join('; ')}</div>}
                           </td>
 
                           {/* TicketWeb */}
@@ -677,8 +744,11 @@ export const TicketingManagement: React.FC = () => {
                           {/* Eventbrite */}
                           {(platformView === 'all' || platformView === 'eventbrite') && (
                             <td className="py-3.5 px-4 text-center whitespace-nowrap bg-orange-50/20">
-                              <div className="font-semibold text-orange-950">{show.EventbriteSold} sold</div>
-                              <div className="text-xs text-slate-500">${show.EventbriteRevenue}</div>
+                              <div className="font-semibold text-orange-950">{show.SalesReviewReasons?.some((reason) => reason.startsWith('Eventbrite')) ? 'Needs review or sync' : `${show.EventbriteSold} sold`}</div>
+                              {!show.SalesReviewReasons?.some((reason) => reason.startsWith('Eventbrite')) && <div className="text-xs text-slate-500">${show.EventbriteRevenue}</div>}
+                              {show.EventbritePreviousSales && (
+                                <div className="text-xs text-amber-800">Previous: {show.EventbritePreviousSales.sold} sold / ${show.EventbritePreviousSales.revenue} (unverified)</div>
+                              )}
                               {show.EventbriteEventUrl && (
                                 <a
                                   href={show.EventbriteEventUrl}
@@ -727,7 +797,9 @@ export const TicketingManagement: React.FC = () => {
                           <td className="py-3.5 px-4 text-center whitespace-nowrap">
                             <span
                               className={`inline-flex px-2 py-0.5 rounded-full text-xs font-semibold ${
-                                show.TicketStatus === 'sold_out'
+                                show.RemainingCapacity === null
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : show.TicketStatus === 'sold_out'
                                   ? 'bg-red-100 text-red-800'
                                   : show.TicketStatus === 'paused'
                                   ? 'bg-amber-100 text-amber-800'
@@ -736,7 +808,9 @@ export const TicketingManagement: React.FC = () => {
                                   : 'bg-emerald-100 text-emerald-800'
                               }`}
                             >
-                              {show.TicketStatus === 'sold_out'
+                              {show.RemainingCapacity === null
+                                ? 'Needs review'
+                                : show.TicketStatus === 'sold_out'
                                 ? 'Sold Out'
                                 : show.TicketStatus === 'paused'
                                 ? 'Paused'
@@ -755,10 +829,8 @@ export const TicketingManagement: React.FC = () => {
                                   setEditingShow(show);
                                   setEditCapacity(show.TotalCapacity);
                                   setEditHeld(show.TotalHeld);
-                                  setEditAutoBalance(show.AutoBalanceEnabled ?? true);
                                   setEditStatus(show.TicketStatus);
                                   setEditTWUrl(show.TicketWebEventUrl || '');
-                                  setEditEBUrl(show.EventbriteEventUrl || '');
                                   setEditSQUrl(show.SquareEventUrl || '');
                                 }}
                                 className="px-2.5 py-1 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md transition-colors"
@@ -818,7 +890,9 @@ export const TicketingManagement: React.FC = () => {
                         </div>
                         <span
                           className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap flex-shrink-0 ${
-                            show.TicketStatus === 'sold_out'
+                            show.RemainingCapacity === null
+                              ? 'bg-amber-100 text-amber-800'
+                              : show.TicketStatus === 'sold_out'
                               ? 'bg-red-100 text-red-800'
                               : show.TicketStatus === 'paused'
                               ? 'bg-amber-100 text-amber-800'
@@ -827,7 +901,9 @@ export const TicketingManagement: React.FC = () => {
                               : 'bg-emerald-100 text-emerald-800'
                           }`}
                         >
-                          {show.TicketStatus === 'sold_out'
+                          {show.RemainingCapacity === null
+                            ? 'Needs review'
+                            : show.TicketStatus === 'sold_out'
                             ? 'Sold Out'
                             : show.TicketStatus === 'paused'
                             ? 'Paused'
@@ -841,9 +917,9 @@ export const TicketingManagement: React.FC = () => {
                       <div>
                         <div className="flex items-center justify-between text-xs mb-1">
                           <span className="font-bold text-slate-800">
-                            {show.TotalSold} / {show.TotalCapacity} Sold ({fillPct}%)
+                            {show.TotalSold} / {show.TotalCapacity} known sold ({fillPct}%)
                           </span>
-                          <span className="text-slate-500">{show.RemainingCapacity} remaining</span>
+                          <span className="text-slate-500">{show.RemainingCapacity === null ? 'Availability needs review' : `${show.RemainingCapacity} remaining`}</span>
                         </div>
                         <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
                           <div
@@ -853,13 +929,7 @@ export const TicketingManagement: React.FC = () => {
                             style={{ width: `${Math.min(100, fillPct)}%` }}
                           />
                         </div>
-                        {show.AutoBalanceEnabled !== false && (
-                          <div className="mt-1">
-                            <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">
-                              ⚡ Auto-balanced
-                            </span>
-                          </div>
-                        )}
+                        {!!show.SalesReviewReasons?.length && <div className="mt-1 text-[11px] text-amber-800">{show.SalesReviewReasons.join('; ')}</div>}
                       </div>
 
                       {/* Multi-Platform Sales Mini Breakdown */}
@@ -867,9 +937,12 @@ export const TicketingManagement: React.FC = () => {
                         <div className="bg-white p-2 rounded border border-slate-100">
                           <div className="flex items-center justify-between font-semibold text-orange-950">
                             <span>🎟️ Eventbrite</span>
-                            <span>{show.EventbriteSold} sold</span>
+                            <span>{show.SalesReviewReasons?.some((reason) => reason.startsWith('Eventbrite')) ? 'Needs review or sync' : `${show.EventbriteSold} sold`}</span>
                           </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5">${show.EventbriteRevenue}</div>
+                          {!show.SalesReviewReasons?.some((reason) => reason.startsWith('Eventbrite')) && <div className="text-[11px] text-slate-500 mt-0.5">${show.EventbriteRevenue}</div>}
+                          {show.EventbritePreviousSales && (
+                            <div className="text-[11px] text-amber-800 mt-0.5">Previous: {show.EventbritePreviousSales.sold} sold / ${show.EventbritePreviousSales.revenue} (unverified)</div>
+                          )}
                           {show.EventbriteEventUrl && (
                             <a
                               href={show.EventbriteEventUrl}
@@ -922,10 +995,8 @@ export const TicketingManagement: React.FC = () => {
                               setEditingShow(show);
                               setEditCapacity(show.TotalCapacity);
                               setEditHeld(show.TotalHeld);
-                              setEditAutoBalance(show.AutoBalanceEnabled ?? true);
                               setEditStatus(show.TicketStatus);
                               setEditTWUrl(show.TicketWebEventUrl || '');
-                              setEditEBUrl(show.EventbriteEventUrl || '');
                               setEditSQUrl(show.SquareEventUrl || '');
                             }}
                             className="px-3 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors"
@@ -1122,8 +1193,8 @@ export const TicketingManagement: React.FC = () => {
                     </div>
                     <div className="flex justify-between border-t border-slate-100 pt-1 font-bold text-slate-900">
                       <span>Seats Left:</span>
-                      <span className={show.RemainingCapacity <= 5 ? 'text-red-600' : 'text-slate-800'}>
-                        {show.RemainingCapacity}
+                      <span className={show.RemainingCapacity !== null && show.RemainingCapacity <= 5 ? 'text-red-600' : 'text-slate-800'}>
+                        {show.RemainingCapacity === null ? 'Needs review' : show.RemainingCapacity}
                       </span>
                     </div>
                   </div>
@@ -1314,24 +1385,8 @@ export const TicketingManagement: React.FC = () => {
                 </p>
               </div>
 
-              {/* Real-time autobalance toggle */}
               <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-3">
-                <label className="flex items-start gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editAutoBalance}
-                    onChange={(e) => setEditAutoBalance(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                  />
-                  <div>
-                    <span className="block font-bold text-slate-900 text-xs">
-                      ⚡ Enable Shared Pool Auto-Balance
-                    </span>
-                    <span className="block text-[11px] text-slate-600 mt-0.5 leading-relaxed">
-                      Whenever a ticket sells on any channel (Eventbrite, TicketWeb, or Square door POS), all platforms auto-decrement together so they always show the same remaining available seats (e.g. 50 → 49).
-                    </span>
-                  </div>
-                </label>
+                These settings update portal records only. They do not change provider availability automatically.
               </div>
 
               <div>
@@ -1372,13 +1427,7 @@ export const TicketingManagement: React.FC = () => {
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Eventbrite Link</label>
-                  <input
-                    type="url"
-                    value={editEBUrl}
-                    onChange={(e) => setEditEBUrl(e.target.value)}
-                    placeholder="https://www.eventbrite.com/..."
-                    className="w-full p-2 border border-slate-200 rounded-lg text-xs"
-                  />
+                  <p className="text-slate-600">Use Review Eventbrite links to confirm or change the event.</p>
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Square Link</label>
