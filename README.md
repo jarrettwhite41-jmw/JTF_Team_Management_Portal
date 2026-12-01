@@ -137,3 +137,9 @@ The app includes mock data for local development. You can:
 
 1. Open `index.html` in a browser for frontend-only testing
 2. Use the browser's developer tools to inspect the UI
+
+## Supabase portal workflows
+
+- In the show editor, cast availability can be enabled or closed and an optional deadline set in the browser's local time. Cast submissions also depend on the database availability policies.
+- Eventbrite sync requires confirmed show links. **Review Eventbrite links** shows event and show names for context, but an admin or manager must confirm the link and the event's local date and time must match the show. Names do not determine sync eligibility. Only confirmed links to shows currently listed in the database are synced; unlisted events, orphaned links, and JTF Presents shows are skipped. Previously recorded Eventbrite figures remain visible as unverified until the link is confirmed and synced, but are excluded from aggregate totals and availability. Sync warnings identify skipped or missing events; skipped events may include unrelated Eventbrite events. Cancelled or refunded attendees stop the sync for review instead of replacing totals. Square sales with ambiguous show dates require manual assignment; refunds also stop sync for review.
+- TicketWeb synchronization is not implemented. The Eventbrite and Square syncs require the matching database migrations and Edge Functions to be deployed together, plus working provider credentials. Validate them in a nonproduction environment before deploying.

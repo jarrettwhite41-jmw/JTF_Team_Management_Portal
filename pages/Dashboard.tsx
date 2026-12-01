@@ -112,7 +112,7 @@ interface DashboardProps {
 
 const TicketingSyncButton: React.FC = () => {
   const [syncing, setSyncing] = useState(false);
-  const [message, setMessage] = useState<{ success: boolean; text: string } | null>(null);
+  const [message, setMessage] = useState<{ type: 'success' | 'error' | 'warning'; text: string } | null>(null);
 
   const handleSync = async () => {
     setSyncing(true);
@@ -120,10 +120,10 @@ const TicketingSyncButton: React.FC = () => {
     try {
       const result = await ticketingService.syncTicketingSales();
       setMessage(result.success && result.data
-        ? { success: true, text: result.data.message }
-        : { success: false, text: result.error || 'Ticketing sync failed.' });
+        ? { type: result.data.hasWarnings ? 'warning' : 'success', text: result.data.message }
+        : { type: 'error', text: result.error || 'Ticketing sync failed.' });
     } catch (error) {
-      setMessage({ success: false, text: error instanceof Error ? error.message : 'Ticketing sync failed.' });
+      setMessage({ type: 'error', text: error instanceof Error ? error.message : 'Ticketing sync failed.' });
     } finally {
       setSyncing(false);
     }
@@ -135,7 +135,7 @@ const TicketingSyncButton: React.FC = () => {
         className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
         {syncing ? 'Syncing ticketing...' : 'Sync ticketing sales'}
       </button>
-      {message && <p role="status" className={`mt-1 text-xs ${message.success ? 'text-green-700' : 'text-red-700'}`}>{message.text}</p>}
+      {message && <p role="status" className={`mt-1 text-xs ${message.type === 'success' ? 'text-green-700' : message.type === 'warning' ? 'text-amber-700' : 'text-red-700'}`}>{message.text}</p>}
     </div>
   );
 };

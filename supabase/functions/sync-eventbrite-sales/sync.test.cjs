@@ -10,7 +10,7 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function setup({ grant, fetchPage, shows, existing = [{ show_id: 1, external_event_id: 'event-1' }], writeError = null } = {}) {
+function setup({ grant, fetchPage, shows, existing = [{ show_id: 1, external_event_id: 'event-1' }], confirmed = [{ show_id: 1, event_id: 'event-1', event_name: 'Big Show', event_start_local: '2026-12-01T20:00:00', show_date: '2026-12-01', show_time: '20:00:00', show_type_name: 'Big Show' }], writeError = null } = {}) {
   let handler;
   const writes = [];
   const environment = {
@@ -36,19 +36,26 @@ function setup({ grant, fetchPage, shows, existing = [{ show_id: 1, external_eve
         },
         returns: async () => ({
           data: table === 'show_information'
-            ? (shows || [{ show_id: 1, show_date: '2026-12-01', show_time: '20:00:00', show_types: null }])
-            : existing,
-          count: table === 'show_information' ? (shows || [1]).length : existing.length,
+            ? (shows || [{ show_id: 1, show_date: '2026-12-01', show_time: '20:00:00', show_types: { show_type_name: 'Big Show' } }])
+            : table === 'eventbrite_confirmed_links' ? confirmed : existing,
+          count: table === 'show_information' ? (shows || [1]).length : table === 'eventbrite_confirmed_links' ? confirmed.length : existing.length,
           error: null,
         }),
         upsert: async (data) => { writes.push({ table, action: 'upsert', data }); return { error: writeError }; },
         update(data) { action = 'update'; values = data; return this; },
         then(resolve) {
-          writes.push({ table, action, data: values });
-          return Promise.resolve({ error: null }).then(resolve);
+          if (action === 'update') {
+            writes.push({ table, action, data: values });
+            return Promise.resolve({ error: null }).then(resolve);
+          }
+          return Promise.resolve({ data: confirmed, count: confirmed.length, error: null }).then(resolve);
         },
       };
       return query;
+    },
+    async rpc(name, data) {
+      writes.push({ table: name === 'save_confirmed_eventbrite_sales' ? 'show_ticketing' : name, action: 'rpc', data: data.p_updates || data });
+      return { data: null, error: writeError };
     },
   };
   const context = {
@@ -94,6 +101,36 @@ test('skips an unlinked event even when its date matches a show', async () => {
   assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
 });
 
+test('skips confirmed Eventbrite links without a show in the database', async () => {
+  let salesRequests = 0;
+  const fetchPage = async (url) => {
+    if (url.includes('/organizations/')) {
+      return new Response(JSON.stringify({
+        events: [{ id: 'event-2', start: { local: '2026-12-01T20:00:00' } }],
+        pagination: { has_more_items: false },
+      }));
+    }
+    salesRequests++;
+    throw new Error('Unlisted shows must not request Eventbrite sales.');
+  };
+  const { handler, writes } = setup({
+    grant: teamGrant,
+    fetchPage,
+    shows: [],
+    existing: [],
+    confirmed: [{
+      show_id: 99, event_id: 'event-2', event_name: 'Big Show',
+      event_start_local: '2026-12-01T20:00:00', show_date: '2026-12-01',
+      show_time: '20:00:00', show_type_name: 'Big Show',
+    }],
+  });
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).skippedEvents, 1);
+  assert.equal(salesRequests, 0);
+  assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
+});
+
 test('collects all Eventbrite pages before writing totals', async () => {
   const fetchPage = async (url) => {
     const parsed = new URL(url);
@@ -102,7 +139,7 @@ test('collects all Eventbrite pages before writing totals', async () => {
     if (parsed.pathname.includes('/organizations/')) {
       data = continuation
         ? { events: [], pagination: { has_more_items: false } }
-        : { events: [{ id: 'event-1', start: { local: '2026-12-01T20:00:00' } }], pagination: { has_more_items: true, continuation: 'events-next' } };
+        : { events: [{ id: 'event-1', name: { text: 'Big Show' }, start: { local: '2026-12-01T20:00:00' } }], pagination: { has_more_items: true, continuation: 'events-next' } };
     } else if (parsed.pathname.endsWith('/orders/')) {
       data = continuation
         ? { orders: [{ costs: { gross: { major_value: '5.00' } } }], pagination: { has_more_items: false } }
@@ -123,33 +160,244 @@ test('collects all Eventbrite pages before writing totals', async () => {
 
 test('does not overwrite ticketing data when a provider request fails', async () => {
   const fetchPage = async (url) => url.includes('/organizations/')
-    ? new Response(JSON.stringify({ events: [{ id: 'event-1', start: { local: '2026-12-01T20:00:00' } }], pagination: { has_more_items: false } }))
+    ? new Response(JSON.stringify({ events: [{ id: 'event-1', name: { text: 'Big Show' }, start: { local: '2026-12-01T20:00:00' } }], pagination: { has_more_items: false } }))
     : new Response('Error', { status: 503 });
   const { handler, writes } = setup({ grant: teamGrant, fetchPage });
   assert.equal((await handler(request())).status, 500);
   assert.equal(writes.length, 0);
 });
 
-test('fails without writing when an event is linked to multiple shows', async () => {
+test('does not overwrite totals for cancelled or refunded attendees', async () => {
+  for (const attendee of [{ cancelled: true }, { refunded: true }]) {
+    const fetchPage = async (url) => new Response(JSON.stringify(url.includes('/organizations/')
+      ? { events: [{ id: 'event-1', name: { text: 'Big Show' }, start: { local: '2026-12-01T20:00:00' } }], pagination: { has_more_items: false } }
+      : url.includes('/orders/')
+        ? { orders: [], pagination: { has_more_items: false } }
+        : { attendees: [attendee], pagination: { has_more_items: false } }));
+    const { handler, writes } = setup({ grant: teamGrant, fetchPage });
+    const response = await handler(request());
+    assert.equal(response.status, 500);
+    assert.match((await response.json()).error, /cancelled or refunded/);
+    assert.equal(writes.length, 0);
+  }
+});
+
+test('does not trust duplicate unconfirmed legacy links', async () => {
   const fetchPage = async () => new Response(JSON.stringify({
     events: [{ id: 'event-1', start: { local: '2026-12-01T20:00:00' } }],
     pagination: { has_more_items: false },
   }));
   const shows = [1, 2].map((show_id) => ({ show_id }));
   const existing = shows.map(({ show_id }) => ({ show_id, external_event_id: 'event-1' }));
-  const { handler, writes } = setup({ grant: teamGrant, fetchPage, shows, existing });
+  const { handler, writes } = setup({ grant: teamGrant, fetchPage, shows, existing, confirmed: [] });
   const response = await handler(request());
-  assert.equal(response.status, 500);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).skippedEvents, 1);
   assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
 });
 
 test('does not report success when saving ticketing data fails', async () => {
   const fetchPage = async (url) => new Response(JSON.stringify(url.includes('/organizations/')
-    ? { events: [{ id: 'event-1', start: { local: '2026-12-01T20:00:00' } }], pagination: { has_more_items: false } }
+    ? { events: [{ id: 'event-1', name: { text: 'Big Show' }, start: { local: '2026-12-01T20:00:00' } }], pagination: { has_more_items: false } }
     : url.includes('/orders/')
       ? { orders: [], pagination: { has_more_items: false } }
       : { attendees: [], pagination: { has_more_items: false } }));
   const { handler, writes } = setup({ grant: teamGrant, fetchPage, writeError: { message: 'write failed' } });
   assert.equal((await handler(request())).status, 500);
   assert.equal(writes.length, 1);
+});
+
+test('skips linked events on the wrong date and JTF Presents shows without writes', async () => {
+  for (const show of [
+    { show_id: 1, show_date: '2026-12-02', show_types: null },
+    { show_id: 1, show_date: '2026-12-01', program_category: 'jtf_presents', show_types: null },
+    { show_id: 1, show_date: '2026-12-01', show_types: { show_type_name: 'JTF Presents' } },
+  ]) {
+    const fetchPage = async () => new Response(JSON.stringify({
+      events: [{ id: 'event-1', start: { local: '2026-12-01T20:00:00' } }],
+      pagination: { has_more_items: false },
+    }));
+    const { handler, writes } = setup({ grant: teamGrant, fetchPage, shows: [show] });
+    const response = await handler(request());
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).skippedEvents, 1);
+    assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
+  }
+});
+
+test('only Team admins and managers can preview Eventbrite links', async () => {
+  const { handler, writes } = setup({ grant: teamGrant });
+  const response = await handler(new Request('https://example.invalid', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'review' }),
+  }));
+  assert.equal(response.status, 403);
+  assert.equal(writes.length, 0);
+});
+
+test('review compares provider events with linked and same-date shows without writes', async () => {
+  const events = [
+    { id: 'event-1', name: { text: 'Deathmatch' }, start: { local: '2026-12-01T21:00:00' } },
+    { id: 'event-2', name: { text: 'Big Show' }, start: { local: '2026-12-02T21:00:00' } },
+  ];
+  const shows = [
+    { show_id: 1, show_date: '2026-12-01', show_time: '21:30:00', venue: 'Spotlight', program_category: 'jtf_presents', show_types: { show_type_name: 'JTF Presents' } },
+    { show_id: 2, show_date: '2026-12-02', show_time: '21:00:00', venue: 'Main', show_types: { show_type_name: 'Big Show' } },
+  ];
+  const fetchPage = async () => new Response(JSON.stringify({ events, pagination: { has_more_items: false } }));
+  const existing = [{ show_id: 1, external_event_id: 'event-1' }, { show_id: 2, external_event_id: 'missing-event' }];
+  const { handler, writes } = setup({ grant: { ...teamGrant, portal_role: 'manager' }, fetchPage, shows, existing });
+  const response = await handler(new Request('https://example.invalid', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'review' }),
+  }));
+  const body = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(body.events[0].linkedShows[0].name, 'JTF Presents');
+  assert.equal(body.events[0].linkedShows[0].excluded, true);
+  assert.equal(body.events[0].startsAt, '2026-12-01T21:00:00');
+  assert.equal(body.events[0].linkedShows[0].time, '21:30:00');
+  assert.equal(body.events[1].linkedShows.length, 0);
+  assert.equal(body.events[1].dateCandidates[0].showId, 2);
+  assert.equal(body.missingEvents[0].eventId, 'missing-event');
+  assert.equal(writes.length, 0);
+});
+
+test('review ranks same-date candidates by time and name without linking them', async () => {
+  const events = [{ id: 'event-1', name: { text: ' THE  BIG SHOW ' }, start: { local: '2026-12-01T21:00:00' } }];
+  const shows = [
+    { show_id: 1, show_date: '2026-12-01', show_time: '20:00:00', show_types: { show_type_name: 'The Big Show' } },
+    { show_id: 2, show_date: '2026-12-01', show_time: '21:00:00', show_types: { show_type_name: 'Other Show' } },
+    { show_id: 3, show_date: '2026-12-01', show_time: '21:00:00', show_types: { show_type_name: 'The Big Show' } },
+    { show_id: 4, show_date: '2026-12-01', show_time: null, show_types: null },
+    { show_id: 5, show_date: '2026-12-02', show_time: '21:00:00', show_types: { show_type_name: 'The Big Show' } },
+  ];
+  const fetchPage = async () => new Response(JSON.stringify({ events, pagination: { has_more_items: false } }));
+  const { handler, writes } = setup({ grant: { ...teamGrant, portal_role: 'admin' }, fetchPage, shows, existing: [], confirmed: [] });
+  const response = await handler(new Request('https://example.invalid', {
+    method: 'POST', headers: { Authorization: 'Bearer test' }, body: JSON.stringify({ mode: 'review' }),
+  }));
+  const candidates = (await response.json()).events[0].dateCandidates;
+  assert.deepEqual(candidates.map((candidate) => candidate.showId), [3, 2, 1, 4]);
+  assert.equal(candidates[0].nameMatches, true);
+  assert.equal(candidates[0].timeMatches, true);
+  assert.equal(candidates[1].nameMatches, false);
+  assert.equal(candidates[2].timeMatches, false);
+  assert.equal(candidates[3].nameMatches, null);
+  assert.equal(candidates[3].timeMatches, null);
+  assert.equal(writes.length, 0);
+});
+
+test('sync reports confirmed events that Eventbrite did not return', async () => {
+  const fetchPage = async () => new Response(JSON.stringify({ events: [], pagination: { has_more_items: false } }));
+  const { handler, writes } = setup({ grant: teamGrant, fetchPage });
+  const response = await handler(request());
+  const body = await response.json();
+  assert.equal(body.missingConfirmedEvents, 1);
+  assert.match(body.message, /confirmed events were not returned/);
+  assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
+});
+
+test('rejects invalid or repeated provider event IDs before reviewing or syncing', async () => {
+  for (const events of [[{}], [{ id: 'event-1' }, { id: 'event-1' }]]) {
+    for (const mode of [undefined, 'review']) {
+      const fetchPage = async () => new Response(JSON.stringify({ events, pagination: { has_more_items: false } }));
+      const { handler, writes } = setup({ grant: { ...teamGrant, portal_role: 'admin' }, fetchPage });
+      const response = await handler(new Request('https://example.invalid', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+        body: JSON.stringify(mode ? { mode } : {}),
+      }));
+      assert.equal(response.status, 500);
+      assert.match((await response.json()).error, /invalid or duplicate event IDs/);
+      assert.equal(writes.length, 0);
+    }
+  }
+});
+
+test('only an active Team admin or manager can confirm a current provider event', async () => {
+  const event = { id: 'event-1', name: { text: 'Big Show' }, start: { local: '2026-12-01T20:00:00' } };
+  const payload = {
+    mode: 'confirm', eventId: event.id, showId: 1, showDate: '2026-12-01',
+    showTime: '20:00:00', showName: 'Big Show',
+    existingEventId: 'event-1', confirmedEventId: null,
+  };
+  const makeRequest = (body) => new Request('https://example.invalid', {
+    method: 'POST', headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const fetchPage = async () => new Response(JSON.stringify({ events: [event], pagination: { has_more_items: false } }));
+  const denied = setup({ grant: teamGrant, fetchPage, confirmed: [] });
+  assert.equal((await denied.handler(makeRequest(payload))).status, 403);
+  assert.equal(denied.writes.length, 0);
+
+  const renamed = setup({
+    grant: { ...teamGrant, portal_role: 'manager' },
+    fetchPage: async () => new Response(JSON.stringify({
+      events: [{ ...event, name: { text: 'Renamed event' } }], pagination: { has_more_items: false },
+    })),
+    confirmed: [],
+  });
+  assert.equal((await renamed.handler(makeRequest(payload))).status, 200);
+  assert.equal(renamed.writes[0].data.p_event_name, 'Renamed event');
+
+  const wrongTime = setup({ grant: { ...teamGrant, portal_role: 'manager' }, fetchPage, confirmed: [] });
+  const mismatchResponse = await wrongTime.handler(makeRequest({ ...payload, showTime: '19:00:00' }));
+  assert.equal(mismatchResponse.status, 409);
+  assert.equal(wrongTime.writes.length, 0);
+
+  const allowed = setup({ grant: { ...teamGrant, portal_role: 'manager' }, fetchPage, confirmed: [] });
+  assert.equal((await allowed.handler(makeRequest(payload))).status, 200);
+  assert.equal(allowed.writes.length, 1);
+  assert.equal(allowed.writes[0].table, 'confirm_eventbrite_link');
+  assert.equal(allowed.writes[0].data.p_expected_show_time, '20:00:00');
+  assert.equal(allowed.writes[0].data.p_expected_existing_event_id, 'event-1');
+});
+
+test('sync eligibility uses the confirmed show date and time, not event names', async () => {
+  const fetchPage = async (url) => new Response(JSON.stringify(url.includes('/organizations/')
+    ? { events: [{ id: 'event-1', name: { text: 'Renamed event' }, start: { local: '2026-12-01T20:00:00' } }], pagination: { has_more_items: false } }
+    : url.includes('/orders/')
+      ? { orders: [], pagination: { has_more_items: false } }
+      : { attendees: [], pagination: { has_more_items: false } }));
+  const { handler, writes } = setup({ grant: teamGrant, fetchPage });
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).syncedShows, 1);
+  assert.equal(writes.some((item) => item.table === 'show_ticketing'), true);
+
+  const wrongTimeFetch = async (url) => new Response(JSON.stringify(url.includes('/organizations/')
+    ? { events: [{ id: 'event-1', name: { text: 'Big Show' }, start: { local: '2026-12-01T20:01:00' } }], pagination: { has_more_items: false } }
+    : url.includes('/orders/')
+      ? { orders: [], pagination: { has_more_items: false } }
+      : { attendees: [], pagination: { has_more_items: false } }));
+  const wrongTime = setup({ grant: teamGrant, fetchPage: wrongTimeFetch });
+  const wrongTimeResponse = await wrongTime.handler(request());
+  assert.equal(wrongTimeResponse.status, 200);
+  assert.equal((await wrongTimeResponse.json()).skippedEvents, 1);
+  assert.equal(wrongTime.writes.some((item) => item.table === 'show_ticketing'), false);
+});
+
+test('allows managers to remove a confirmation without contacting Eventbrite', async () => {
+  const { handler, writes } = setup({ grant: { ...teamGrant, portal_role: 'manager' } });
+  const response = await handler(new Request('https://example.invalid', {
+    method: 'POST', headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'unconfirm', showId: 1, eventId: 'event-1' }),
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].table, 'unconfirm_eventbrite_link');
+});
+
+test('allows active Team users to read confirmed-link summaries without provider access', async () => {
+  const { handler, writes } = setup({ grant: teamGrant });
+  const response = await handler(new Request('https://example.invalid', {
+    method: 'POST', headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'summary' }),
+  }));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).links[0].event_id, 'event-1');
+  assert.equal(writes.length, 0);
 });

@@ -677,6 +677,7 @@ export interface ShowTicketingSummary {
   TicketWebEventUrl?: string;
   EventbriteSold: number;
   EventbriteRevenue: number;
+  EventbritePreviousSales?: { sold: number; revenue: number };
   EventbriteEventUrl?: string;
   SquareSold: number;
   SquareRevenue: number;
@@ -684,7 +685,8 @@ export interface ShowTicketingSummary {
   DoorWalkupCount: number;
   DoorWalkupRevenue: number;
   CheckedInCount: number;
-  RemainingCapacity: number;
+  RemainingCapacity: number | null;
+  SalesReviewReasons?: string[];
   TicketStatus: 'open' | 'paused' | 'sold_out' | 'closed';
   PlatformsLinked: TicketingPlatform[];
   AutoBalanceEnabled?: boolean;

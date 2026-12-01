@@ -3,19 +3,33 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.8';
 type ShowRow = {
   show_id: number;
   show_date: string;
-  show_time: string | null;
-  venue: string | null;
+  program_category: string | null;
   show_types: { show_type_name: string } | null;
 };
 
 type SquareOrder = {
+  id?: string;
   created_at?: string;
+  refunds?: unknown[];
+  returns?: unknown[];
   line_items?: {
+    uid?: string;
     name?: string;
     quantity?: string;
-    total_money?: { amount?: number };
+    total_money?: { amount?: number; currency?: string };
   }[];
 };
+
+type PotItem = {
+  order_id: string;
+  line_item_id: string;
+  sale_date: string;
+  item_name: string;
+  quantity: number;
+  amount_cents: number;
+};
+
+const theaterTicketNames = new Set(['dale improv', 'fnl', 'big show']);
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -87,6 +101,52 @@ Deno.serve(async (req) => {
       return json(403, { error: 'Active Team portal access is required to sync ticketing data.' });
     }
 
+    let body: Record<string, unknown> = {};
+    const requestBody = await req.text();
+    if (requestBody) {
+      try {
+        const parsed: unknown = JSON.parse(requestBody);
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+          return json(400, { error: 'Invalid request body.' });
+        }
+        body = parsed as Record<string, unknown>;
+      } catch {
+        return json(400, { error: 'Invalid request body.' });
+      }
+    }
+    if (body.mode !== undefined && body.mode !== 'review' && body.mode !== 'allocate') {
+      return json(400, { error: 'Invalid request mode.' });
+    }
+    if (body.mode === 'allocate') {
+      if (typeof body.itemId !== 'string' || typeof body.revision !== 'string' ||
+          !Array.isArray(body.allocations) || body.allocations.some((allocation: unknown) =>
+            typeof allocation !== 'object' || allocation === null ||
+            !('show_id' in allocation) || !Number.isSafeInteger(allocation.show_id) ||
+            !('quantity' in allocation) || !Number.isSafeInteger(allocation.quantity))) {
+        return json(400, { error: 'Invalid Square allocation.' });
+      }
+      const { error } = await supabase.rpc('allocate_square_item', {
+        p_user_id: user.id, p_item_id: body.itemId, p_expected_revision: body.revision,
+        p_allocations: body.allocations,
+      });
+      if (error?.code === 'P0001') return json(409, { error: 'The allocation could not be saved. Check the show, ticket counts, and whether the item changed; then refresh.' });
+      if (error) return json(500, { error: 'Unable to save the Square allocation.' });
+      return json(200, { success: true });
+    }
+    if (body.mode === 'review') {
+      const { data: items, error: itemError, count: itemCount } = await supabase
+        .from('square_unassigned_items')
+        .select('item_id,order_id,line_item_id,sale_date,item_name,quantity,amount_cents,revision', { count: 'exact' });
+      const { data: allocations, error: allocationError, count: allocationCount } = await supabase
+        .from('square_item_allocations')
+        .select('item_id,show_id,quantity,amount_cents', { count: 'exact' });
+      if (itemError || itemCount === null || !items || items.length !== itemCount ||
+          allocationError || allocationCount === null || !allocations || allocations.length !== allocationCount) {
+        return json(500, { error: 'Unable to load all unassigned Square sales.' });
+      }
+      return json(200, { success: true, items, allocations });
+    }
+
     // 1. Get Square integration credentials from database
     const { data: sqConfig, error: configErr } = await supabase
       .from('ticketing_integrations')
@@ -111,7 +171,7 @@ Deno.serve(async (req) => {
     // 2. Fetch scheduled shows from Supabase to match by date
     const { data: shows, error: showsErr, count: showCount } = await supabase
       .from('show_information')
-      .select('show_id, show_date, show_time, venue, show_types(show_type_name)', { count: 'exact' })
+      .select('show_id, show_date, program_category, show_types(show_type_name)', { count: 'exact' })
       .order('show_date', { ascending: false })
       .returns<ShowRow[]>();
 
@@ -121,10 +181,31 @@ Deno.serve(async (req) => {
     if (showCount === null || !shows || shows.length !== showCount) {
       return json(500, { error: 'Unable to load the complete show list for Square sync.' });
     }
+    const { data: managed, error: managedError, count: managedCount } = await supabase
+      .from('square_unassigned_items')
+      .select('sale_date,order_id', { count: 'exact' })
+      .returns<{ sale_date: string; order_id: string }[]>();
+    if (managedError || managedCount === null || !managed || managed.length !== managedCount) {
+      throw new Error('Unable to load all previously unassigned Square sales.');
+    }
+    const managedDates = new Set(managed.map((item) => item.sale_date));
 
     // 3. Query Square orders from the last 90 days
     const startSearchDate = new Date();
     startSearchDate.setDate(startSearchDate.getDate() - 90);
+    const localDate = (date: Date) => new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(date);
+    const completeAfter = localDate(startSearchDate);
+    const relevantDates = [...shows.map((show) => show.show_date), ...managed.map((item) => item.sale_date)];
+    if (relevantDates.some((date) => typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+        Number.isNaN(Date.parse(`${date}T00:00:00Z`)))) {
+      throw new Error('A show or recorded Square sale has an invalid date. Refund history cannot be checked safely.');
+    }
+    const earliestRelevantDate = relevantDates.sort()[0];
+    const refundSearchStart = earliestRelevantDate && earliestRelevantDate < completeAfter
+      ? new Date(Date.parse(`${earliestRelevantDate}T00:00:00Z`) - 24 * 60 * 60 * 1000)
+      : startSearchDate;
 
     const orders: SquareOrder[] = [];
     const seenCursors = new Set<string>();
@@ -169,102 +250,119 @@ Deno.serve(async (req) => {
       if (cursor) seenCursors.add(cursor);
     } while (cursor);
 
-    // 4. Aggregate ticket sales by local Eastern show date and match by name/time when multiple shows exist
-    // doorSales: key = `${orderDateStr}_${showTypeId || 'any'}` or date matching
-    const parseMinutes = (timeStr?: string): number | null => {
-      if (!timeStr) return null;
-      const m = timeStr.match(/(\d{1,2}):(\d{2})/);
-      return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null;
-    };
+    // Refunds may be separate from the order returned by the Orders API.
+    const orderIds = new Set(orders.map((order) => order.id).filter((id): id is string => !!id));
+    if (orderIds.size !== orders.length) {
+      throw new Error('Square returned orders with missing or duplicate IDs.');
+    }
+    const managedOrderIds = new Set(managed.map((item) => item.order_id));
+    const excludedOrderIds = new Set(orders.filter((order) =>
+      order.id && !managedOrderIds.has(order.id) && Array.isArray(order.line_items) &&
+      (!order.returns || (Array.isArray(order.returns) && order.returns.length === 0)) &&
+      order.line_items.length > 0 && order.line_items.every((item) =>
+        item.name?.trim().toLowerCase() === 'jtf presents')
+    ).map((order) => order.id));
+    const refundCursors = new Set<string>();
+    let refundCursor: string | undefined;
+    do {
+      const refundUrl = new URL('https://connect.squareup.com/v2/refunds');
+      refundUrl.searchParams.set('location_id', locationId);
+      refundUrl.searchParams.set('begin_time', refundSearchStart.toISOString());
+      refundUrl.searchParams.set('limit', '100');
+      if (refundCursor) refundUrl.searchParams.set('cursor', refundCursor);
+      const response = await fetch(refundUrl, { headers: { Authorization: `Bearer ${apiKey}` } });
+      if (!response.ok) {
+        throw new Error(`Square refund lookup failed (${response.status}). Check the connection and PAYMENTS_READ permission.`);
+      }
+      const page = await response.json();
+      if (page.refunds !== undefined && !Array.isArray(page.refunds)) {
+        throw new Error('Square returned invalid refund data.');
+      }
+      for (const refund of page.refunds ?? []) {
+        if (!refund || !['COMPLETED', 'PENDING', 'REJECTED', 'FAILED'].includes(refund.status)) {
+          throw new Error('Square returned a refund with an unknown status.');
+        }
+        if (refund.status === 'REJECTED' || refund.status === 'FAILED') continue;
+        if (typeof refund.order_id === 'string' && excludedOrderIds.has(refund.order_id)) continue;
+        throw new Error('Square returned a refund needing review. Sales were not synced.');
+      }
+      refundCursor = page.cursor;
+      if (refundCursor && (typeof refundCursor !== 'string' || refundCursors.has(refundCursor))) {
+        throw new Error('Square refund pagination could not be completed.');
+      }
+      if (refundCursor) refundCursors.add(refundCursor);
+    } while (refundCursor);
 
-    // Store admissions per show_id
+    // Attribute door sales only when their date identifies one theater show.
     const showSalesMap: Record<number, { tickets: number; revenue: number }> = {};
+    let skippedOrders = 0;
+    let unclassifiedItems = 0;
+    const potItems: PotItem[] = [];
+    const potDates = new Set([...managedDates].filter((date) => date > completeAfter));
 
     orders.forEach((o) => {
-      if (!o.created_at) return;
-      const orderDateStr = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'America/New_York',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }).format(new Date(o.created_at));
+      if ((o.refunds && (!Array.isArray(o.refunds) || o.refunds.length > 0)) ||
+          (o.returns && (!Array.isArray(o.returns) || o.returns.length > 0))) {
+        if (!o.id || !excludedOrderIds.has(o.id)) {
+          throw new Error('Square returned a refund or return. Sales need review before syncing.');
+        }
+      }
+      const admissionItems = o.line_items?.filter((item) => {
+        return theaterTicketNames.has((item.name || '').trim().toLowerCase());
+      }) ?? [];
+      unclassifiedItems += (o.line_items?.length ?? 0) - admissionItems.length;
+      if (!admissionItems.length) return;
+      if (!o.created_at) throw new Error('Square returned an admission order without a purchase date.');
+      const orderDateStr = localDate(new Date(o.created_at));
+      if (orderDateStr <= completeAfter) {
+        skippedOrders++;
+        return;
+      }
 
-      // Get order time in minutes for time matching
-      const orderTimeStr = new Intl.DateTimeFormat('en-US', {
-        timeZone: 'America/New_York',
-        hour12: false,
-        hour: '2-digit',
-        minute: '2-digit',
-      }).format(new Date(o.created_at));
-      const orderMinutes = parseMinutes(orderTimeStr);
+      const candidateShows = shows.filter((show) => show.show_date === orderDateStr &&
+        show.program_category !== 'jtf_presents' &&
+        show.show_types?.show_type_name?.trim().toLowerCase() !== 'jtf presents');
+      if (candidateShows.length !== 1 || managedDates.has(orderDateStr)) {
+        skippedOrders++;
+        potDates.add(orderDateStr);
+        for (const item of admissionItems) {
+          const quantity = Number(item.quantity);
+          const amount = item.total_money?.amount;
+          if (!o.id || !item.uid || !item.name || !Number.isSafeInteger(quantity) || quantity <= 0 ||
+              !Number.isSafeInteger(amount) || amount === undefined || amount < 0 ||
+              item.total_money?.currency !== 'USD') {
+            throw new Error('Square returned an ambiguous ticket item without a usable ID, whole quantity, or USD amount.');
+          }
+          potItems.push({ order_id: o.id, line_item_id: item.uid, sale_date: orderDateStr,
+            item_name: item.name, quantity, amount_cents: amount });
+        }
+        return;
+      }
 
-      const candidateShows = (shows || []).filter((s) => s.show_date === orderDateStr);
-      if (candidateShows.length === 0) return;
-
-      o.line_items?.forEach((item) => {
-        const name = (item.name || '').toLowerCase();
-        const isAdmission =
-          (name.includes('show') ||
-            name.includes('fnl') ||
-            name.includes('mainstage') ||
-            name.includes('spotlight') ||
-            name.includes('deathmatch') ||
-            name.includes('presents') ||
-            name.includes('ticket') ||
-            name.includes('pass')) &&
-          !name.includes('class') &&
-          !name.includes('tuition');
-
-        if (!isAdmission) return;
-
+      const targetShow = candidateShows[0];
+      admissionItems.forEach((item) => {
         const qty = Number(item.quantity);
-        const amt = Number(item.total_money?.amount) / 100;
-        if (!item.quantity || item.total_money?.amount === undefined || !Number.isFinite(qty) || !Number.isFinite(amt)) {
+        const cents = item.total_money?.amount;
+        if (!item.quantity || !Number.isSafeInteger(qty) || qty <= 0 ||
+            cents === undefined || !Number.isSafeInteger(cents) || cents < 0 ||
+            item.total_money?.currency !== 'USD') {
           throw new Error('Square returned invalid ticket sales data.');
         }
 
-        let targetShow = candidateShows[0];
-
-        // If multiple shows on this date, pick best match by name & time
-        if (candidateShows.length > 1) {
-          let bestScore = -1;
-          for (const s of candidateShows) {
-            let score = 0;
-            const typeName = (s.show_types?.show_type_name || '').toLowerCase();
-            const venue = (s.venue || '').toLowerCase();
-
-            if (name.includes('spotlight') && venue.includes('spotlight')) score += 30;
-            if (name.includes('mainstage') && venue.includes('main')) score += 30;
-            if (name.includes('fnl') && (typeName.includes('fnl') || typeName.includes('friday'))) score += 40;
-            if (name.includes('big show') && typeName.includes('big')) score += 40;
-            if (name.includes('presents') && typeName.includes('presents')) score += 40;
-            if (name.includes('spanish') && (typeName.includes('spanish') || typeName.includes('dale'))) score += 40;
-            if (name.includes('death') && typeName.includes('death')) score += 40;
-            if (name.includes('musical') && typeName.includes('musical')) score += 40;
-
-            const showMinutes = parseMinutes(s.show_time ?? undefined);
-            if (orderMinutes !== null && showMinutes !== null) {
-              const diff = Math.abs(orderMinutes - showMinutes);
-              if (diff <= 60) score += 20;
-              else if (diff <= 120) score += 10;
-            }
-
-            if (score > bestScore) {
-              bestScore = score;
-              targetShow = s;
-            }
-          }
+        if (!showSalesMap[targetShow.show_id]) {
+          showSalesMap[targetShow.show_id] = { tickets: 0, revenue: 0 };
         }
-
-        if (targetShow) {
-          if (!showSalesMap[targetShow.show_id]) {
-            showSalesMap[targetShow.show_id] = { tickets: 0, revenue: 0 };
-          }
-          showSalesMap[targetShow.show_id].tickets += qty;
-          showSalesMap[targetShow.show_id].revenue += amt;
-        }
+        showSalesMap[targetShow.show_id].tickets += qty;
+        showSalesMap[targetShow.show_id].revenue += cents / 100;
       });
     });
+
+    if (potDates.size) {
+      const { error } = await supabase.rpc('ingest_square_unassigned_items', {
+        p_user_id: user.id, p_dates: [...potDates], p_items: potItems,
+      });
+      if (error) throw new Error('Unable to update unassigned Square sales. A previously recorded item may have changed or disappeared; review is required.');
+    }
 
     // 5. Upsert into show_ticketing
     const now = new Date().toISOString();
@@ -296,7 +394,7 @@ Deno.serve(async (req) => {
       success: true,
       syncedShows: updates.length,
       matchedShows: Object.keys(showSalesMap).length,
-      message: `Square sync successful: updated ${updates.length} shows from door sales.`,
+      message: `Square sync updated ${updates.length} shows; ${potItems.length} ticket items were sent to the unassigned sales pot and ${skippedOrders} orders were not assigned automatically. ${unclassifiedItems} other or unrecognized line items were not included; verify ticket item names if sales are missing.`,
     });
   } catch (err: any) {
     return json(500, { error: err.message || 'Unknown server error during Square sync' });
