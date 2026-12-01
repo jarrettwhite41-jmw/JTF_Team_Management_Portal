@@ -457,6 +457,7 @@ class TicketingService {
           skipped?: boolean;
           skippedEvents?: number;
           missingConfirmedEvents?: number;
+          refundReviewCount?: number;
         }>(`sync-${target}-sales`, { method: 'POST' });
         if (error) throw error;
         if (!data?.success || !Number.isFinite(data.syncedShows) || typeof data.message !== 'string') {
@@ -464,11 +465,12 @@ class TicketingService {
         }
         if ((data.skipped !== undefined && typeof data.skipped !== 'boolean') ||
             (data.skippedEvents !== undefined && (!Number.isSafeInteger(data.skippedEvents) || data.skippedEvents < 0)) ||
-            (data.missingConfirmedEvents !== undefined && (!Number.isSafeInteger(data.missingConfirmedEvents) || data.missingConfirmedEvents < 0))) {
+            (data.missingConfirmedEvents !== undefined && (!Number.isSafeInteger(data.missingConfirmedEvents) || data.missingConfirmedEvents < 0)) ||
+            (data.refundReviewCount !== undefined && (!Number.isSafeInteger(data.refundReviewCount) || data.refundReviewCount < 0))) {
           throw new Error('The sync returned an invalid response.');
         }
         syncedShows += data.syncedShows;
-        hasWarnings ||= data.skipped === true || (data.skippedEvents ?? 0) > 0 || (data.missingConfirmedEvents ?? 0) > 0;
+        hasWarnings ||= data.skipped === true || (data.skippedEvents ?? 0) > 0 || (data.missingConfirmedEvents ?? 0) > 0 || (data.refundReviewCount ?? 0) > 0;
         messages.push(data.message);
       } catch (error) {
         errors.push(`${target}: ${await ticketingFunctionError(error, 'Sync failed.')}`);

@@ -261,7 +261,9 @@ Deno.serve(async (req) => {
         })).sort((a, b) => Number(a.excluded) - Number(b.excluded) ||
           (Number(b.timeMatches === true) * 2 + Number(b.nameMatches === true)) -
           (Number(a.timeMatches === true) * 2 + Number(a.nameMatches === true))),
-      }));
+      })).filter((event) =>
+        event.linkedShows.length > 0 || event.dateCandidates.some((candidate) => !candidate.excluded)
+      );
       const missingEvents = [...linksByEvent.entries()]
         .filter(([eventId]) => !eventIds.has(eventId))
         .flatMap(([eventId, showIds]) => showIds.map((showId) => ({
@@ -306,56 +308,107 @@ Deno.serve(async (req) => {
       }
       return json(200, { success: true });
     }
-    const confirmedByEvent = new Map(confirmed.map((link) => [link.event_id, link]));
-    const confirmedShows = new Set(confirmed.map((link) => link.show_id));
+    const isJtfPresents = (show: ShowRow) =>
+      show.program_category === 'jtf_presents' ||
+      show.show_types?.show_type_name?.trim().toLowerCase() === 'jtf presents';
+    const eligibleShows = shows.filter((show) => !isJtfPresents(show));
+    const eligibleShowIds = new Set(eligibleShows.map((show) => show.show_id));
+    const confirmedByShow = new Map(confirmed.map((link) => [link.show_id, link]));
+    const confirmedEventOwner = new Map(confirmed.map((link) => [link.event_id, link.show_id]));
     const existingByShow = new Map(existing.map((row) => [row.show_id, row.external_event_id]));
-    const missingConfirmedEvents = confirmed.filter((link) => !eventIds.has(link.event_id)).length;
-    const availableShows = new Map(shows.map((show) => [show.show_id, show]));
-    const exactMatches = new Map(events.map((event) => [event.id, shows.filter((show) =>
-      show.program_category !== 'jtf_presents' &&
-      show.show_types?.show_type_name?.trim().toLowerCase() !== 'jtf presents' &&
-      !!event.start?.local && event.start.local.slice(0, 10) === show.show_date &&
-      compareTime(event.start.local, show.show_time) === true
-    )]));
-    const exactMatchCounts = new Map<number, number>();
-    for (const matches of exactMatches.values()) {
-      for (const show of matches) {
-        exactMatchCounts.set(show.show_id, (exactMatchCounts.get(show.show_id) ?? 0) + 1);
-      }
+    const eventById = new Map(events.map((event) => [event.id, event]));
+    const eventsByDateTime = new Map<string, EventbriteEvent[]>();
+    for (const event of events) {
+      const match = event.start?.local?.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+      if (!match) continue;
+      const key = `${match[1]}T${match[2]}`;
+      const list = eventsByDateTime.get(key) ?? [];
+      list.push(event);
+      eventsByDateTime.set(key, list);
     }
-    const candidates = events.map((event) => {
-      const link = confirmedByEvent.get(event.id);
-      const show = link ? availableShows.get(link.show_id) : undefined;
-      if (!link) {
-        const matches = exactMatches.get(event.id) ?? [];
-        const matched = matches.length === 1 ? matches[0] : undefined;
-        const oldEvent = matched ? existingByShow.get(matched.show_id) ?? null : null;
-        if (matched && exactMatchCounts.get(matched.show_id) === 1 &&
-            !confirmedShows.has(matched.show_id) && !blockedShows.has(matched.show_id) &&
-            (oldEvent === null || oldEvent === event.id) &&
-            !existing.some((row) => row.show_id !== matched.show_id && row.external_event_id === event.id)) {
-          return { event, show: matched, automaticMatch: true, expectedExistingEventId: oldEvent };
-        }
-        return { event, show: null, automaticMatch: false, expectedExistingEventId: null };
-      }
-      if (!show || show.program_category === 'jtf_presents' ||
-          show.show_types?.show_type_name?.trim().toLowerCase() === 'jtf presents' ||
-          !link || show.show_date !== link.show_date || show.show_time !== link.show_time ||
-          !event.start?.local || event.start.local.slice(0, 10) !== show.show_date ||
-          compareTime(event.start.local, show.show_time) !== true) {
-        return { event, show: null, automaticMatch: false, expectedExistingEventId: null };
-      }
-      return { event, show, automaticMatch: false, expectedExistingEventId: null };
-    });
-    const matchCounts = new Map<number, number>();
-    for (const { show } of candidates) {
-      if (show) matchCounts.set(show.show_id, (matchCounts.get(show.show_id) ?? 0) + 1);
+    const showsByDateTimeCount = new Map<string, number>();
+    for (const show of eligibleShows) {
+      const timeMatch = show.show_time?.match(/^(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?$/);
+      if (!timeMatch) continue;
+      const key = `${show.show_date}T${timeMatch[1]}`;
+      showsByDateTimeCount.set(key, (showsByDateTimeCount.get(key) ?? 0) + 1);
     }
-    const updates = [];
+
+    let missingConfirmedEvents = 0;
     let skippedEvents = 0;
+    for (const link of confirmed) {
+      if (!eligibleShowIds.has(link.show_id)) {
+        skippedEvents++;
+      } else if (!eventById.has(link.event_id)) {
+        missingConfirmedEvents++;
+      }
+    }
+
+    const candidates: {
+      show: ShowRow;
+      event: EventbriteEvent;
+      automaticMatch: boolean;
+      expectedExistingEventId: string | null;
+    }[] = [];
+
+    for (const show of eligibleShows) {
+      const link = confirmedByShow.get(show.show_id);
+      if (link) {
+        const event = eventById.get(link.event_id);
+        if (!event) continue;
+        if (show.show_date !== link.show_date || show.show_time !== link.show_time ||
+            !event.start?.local || event.start.local.slice(0, 10) !== show.show_date ||
+            compareTime(event.start.local, show.show_time) !== true) {
+          skippedEvents++;
+          continue;
+        }
+        candidates.push({ show, event, automaticMatch: false, expectedExistingEventId: null });
+        continue;
+      }
+
+      if (blockedShows.has(show.show_id)) {
+        continue;
+      }
+      const timeMatch = show.show_time?.match(/^(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?$/);
+      if (!timeMatch) {
+        if (existingByShow.has(show.show_id)) skippedEvents++;
+        continue;
+      }
+      const key = `${show.show_date}T${timeMatch[1]}`;
+      const matchingEvents = eventsByDateTime.get(key) ?? [];
+      const showCountAtSlot = showsByDateTimeCount.get(key) ?? 0;
+      if (matchingEvents.length === 0) {
+        continue;
+      }
+      if (showCountAtSlot !== 1 || matchingEvents.length !== 1) {
+        skippedEvents++;
+        continue;
+      }
+      const event = matchingEvents[0];
+      const owner = confirmedEventOwner.get(event.id);
+      if (owner !== undefined && owner !== show.show_id) {
+        skippedEvents++;
+        continue;
+      }
+      const oldEvent = existingByShow.get(show.show_id) ?? null;
+      if ((oldEvent !== null && oldEvent !== event.id) ||
+          existing.some((row) => row.show_id !== show.show_id && row.external_event_id === event.id)) {
+        skippedEvents++;
+        continue;
+      }
+      candidates.push({ show, event, automaticMatch: true, expectedExistingEventId: oldEvent });
+    }
+
+    const eventMatchCounts = new Map<string, number>();
+    for (const { event } of candidates) {
+      eventMatchCounts.set(event.id, (eventMatchCounts.get(event.id) ?? 0) + 1);
+    }
+
+    const updates = [];
+    const refundReviewShows: string[] = [];
 
     for (const { event, show, automaticMatch, expectedExistingEventId } of candidates) {
-      if (!show || matchCounts.get(show.show_id) !== 1) {
+      if (eventMatchCounts.get(event.id) !== 1) {
         skippedEvents++;
         continue;
       }
@@ -363,7 +416,8 @@ Deno.serve(async (req) => {
       const orders = await fetchEventbritePages<EventbriteOrder>(`${eventPath}/orders/`, token, 'orders');
       const attendees = await fetchEventbritePages<EventbriteAttendee>(`${eventPath}/attendees/`, token, 'attendees');
       if (attendees.some((attendee) => attendee.cancelled || attendee.refunded)) {
-        throw new Error('Eventbrite returned a cancelled or refunded attendee. Sales need review before syncing.');
+        refundReviewShows.push(`${show.show_date} ${show.show_time?.slice(0, 5) ?? ''}`.trim());
+        continue;
       }
       const gross = orders.reduce((sum, order) => {
         const amount = order.costs?.gross?.major_value;
@@ -386,6 +440,10 @@ Deno.serve(async (req) => {
       });
     }
 
+    if (updates.length === 0 && refundReviewShows.length > 0) {
+      throw new Error('Eventbrite returned a cancelled or refunded attendee. Sales need review before syncing.');
+    }
+
     if (updates.length) {
       const { error } = await supabase.rpc('save_confirmed_eventbrite_sales', { p_user_id: user.id, p_updates: updates });
       if (error) throw new Error('Unable to save Eventbrite ticketing data.');
@@ -395,12 +453,16 @@ Deno.serve(async (req) => {
       .eq('platform', 'eventbrite');
     if (statusError) throw new Error('Eventbrite data synced, but the integration status could not be updated.');
 
+    const refundNote = refundReviewShows.length
+      ? ` ${refundReviewShows.length} show(s) had cancelled or refunded attendees and were skipped for review (${refundReviewShows.join(', ')}).`
+      : '';
     return json(200, {
       success: true,
       syncedShows: updates.length,
       skippedEvents,
       missingConfirmedEvents,
-      message: `Eventbrite sync updated ${updates.length} shows; ${skippedEvents} events were skipped; ${missingConfirmedEvents} confirmed events were not returned by Eventbrite.${skippedEvents || missingConfirmedEvents ? ' Review Eventbrite links; skipped events may include non-theater events.' : ''}`,
+      refundReviewCount: refundReviewShows.length,
+      message: `Eventbrite sync updated ${updates.length} of ${eligibleShows.length} portal shows; ${skippedEvents} skipped; ${missingConfirmedEvents} confirmed events were not returned.${refundNote}`,
     });
   } catch (error) {
     return json(500, { error: error instanceof Error ? error.message : 'Eventbrite sync failed.' });

@@ -97,7 +97,9 @@ test('skips an unlinked event even when its date matches a show', async () => {
   const { handler, writes } = setup({ grant: teamGrant, fetchPage });
   const response = await handler(request());
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).skippedEvents, 1);
+  const body = await response.json();
+  assert.equal(body.syncedShows, 0);
+  assert.equal(body.missingConfirmedEvents, 1);
   assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
 });
 
@@ -127,6 +129,37 @@ test('skips confirmed Eventbrite links without a show in the database', async ()
   const response = await handler(request());
   assert.equal(response.status, 200);
   assert.equal((await response.json()).skippedEvents, 1);
+  assert.equal(salesRequests, 0);
+  assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
+});
+
+test('ignores Eventbrite events that do not match any portal show', async () => {
+  let salesRequests = 0;
+  const fetchPage = async (url) => {
+    if (url.includes('/organizations/')) {
+      return new Response(JSON.stringify({
+        events: [
+          { id: 'unlisted-1', name: { text: 'Workshop' }, start: { local: '2026-12-05T14:00:00' } },
+          { id: 'jtfp-1', name: { text: 'JTF Presents' }, start: { local: '2026-12-04T21:30:00' } },
+        ],
+        pagination: { has_more_items: false },
+      }));
+    }
+    salesRequests++;
+    throw new Error('Unmatched Eventbrite events must not fetch orders or attendees.');
+  };
+  const { handler, writes } = setup({
+    grant: teamGrant,
+    fetchPage,
+    shows: [{ show_id: 10, show_date: '2026-12-04', show_time: '21:30:00', program_category: 'jtf_presents', show_types: { show_type_name: 'JTF Presents' } }],
+    existing: [],
+    confirmed: [],
+  });
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.syncedShows, 0);
+  assert.equal(body.skippedEvents, 0);
   assert.equal(salesRequests, 0);
   assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
 });
@@ -214,6 +247,44 @@ test('does not overwrite ticketing data when a provider request fails', async ()
   assert.equal(writes.length, 0);
 });
 
+test('skips shows with cancelled or refunded attendees while syncing other valid shows', async () => {
+  const fetchPage = async (url) => {
+    if (url.includes('/organizations/')) {
+      return new Response(JSON.stringify({
+        events: [
+          { id: 'event-1', name: { text: 'Show 1' }, start: { local: '2026-12-01T20:00:00' } },
+          { id: 'event-2', name: { text: 'Show 2' }, start: { local: '2026-12-02T20:00:00' } },
+        ],
+        pagination: { has_more_items: false },
+      }));
+    }
+    if (url.includes('/event-1/orders/')) {
+      return new Response(JSON.stringify({ orders: [], pagination: { has_more_items: false } }));
+    }
+    if (url.includes('/event-1/attendees/')) {
+      return new Response(JSON.stringify({ attendees: [{ refunded: true }], pagination: { has_more_items: false } }));
+    }
+    if (url.includes('/event-2/orders/')) {
+      return new Response(JSON.stringify({ orders: [{ costs: { gross: { major_value: '25.00' } } }], pagination: { has_more_items: false } }));
+    }
+    return new Response(JSON.stringify({ attendees: [{}], pagination: { has_more_items: false } }));
+  };
+  const shows = [
+    { show_id: 1, show_date: '2026-12-01', show_time: '20:00:00', show_types: { show_type_name: 'Big Show' } },
+    { show_id: 2, show_date: '2026-12-02', show_time: '20:00:00', show_types: { show_type_name: 'FNL' } },
+  ];
+  const { handler, writes } = setup({ grant: teamGrant, fetchPage, shows, existing: [], confirmed: [] });
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.syncedShows, 1);
+  assert.equal(body.refundReviewCount, 1);
+  assert.match(body.message, /cancelled or refunded/);
+  const saved = writes.find((item) => item.table === 'show_ticketing').data;
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].show_id, 2);
+});
+
 test('does not overwrite totals for cancelled or refunded attendees', async () => {
   for (const attendee of [{ cancelled: true }, { refunded: true }]) {
     const fetchPage = async (url) => new Response(JSON.stringify(url.includes('/organizations/')
@@ -239,7 +310,7 @@ test('does not trust duplicate unconfirmed legacy links', async () => {
   const { handler, writes } = setup({ grant: teamGrant, fetchPage, shows, existing, confirmed: [] });
   const response = await handler(request());
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).skippedEvents, 1);
+  assert.equal((await response.json()).skippedEvents, 2);
   assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
 });
 
