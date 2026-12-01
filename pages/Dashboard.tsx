@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { StatCard } from '../components/common/StatCard';
+import { PageHeader } from '../components/common/PageHeader';
+import { StatusBadge } from '../components/common/StatusBadge';
 import { Loader } from '../components/common/Loader';
 import { DashboardStats, ClassEnrollmentEntry, NextShowInfo, PageType } from '../types';
 import { gasService } from '../services/googleAppsScript';
@@ -55,20 +57,17 @@ interface EnrollmentBarProps {
 const EnrollmentBar: React.FC<EnrollmentBarProps> = ({ levelName, enrolled, max, status }) => {
   const safeMax = max > 0 ? max : 1;
   const pct = Math.min(100, Math.round(enrolled / safeMax * 100));
-  const barColor = pct >= 90 ? 'bg-red-700' : pct >= 70 ? 'bg-yellow-500' : 'bg-primary-500';
-  const badgeClass = status === 'In Progress'
-    ? 'bg-red-100 text-red-700'
-    : 'bg-yellow-100 text-yellow-800';
+  const barColor = pct >= 90 ? 'bg-emerald-600' : pct >= 70 ? 'bg-amber-500' : 'bg-primary-600';
   return (
     <div className="mb-3 last:mb-0">
       <div className="flex justify-between items-center mb-1">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-sm font-medium text-gray-800 truncate">{levelName}</span>
-          <span className={`text-xs px-1.5 py-0.5 rounded-full font-medium flex-shrink-0 ${badgeClass}`}>{status}</span>
+          <span className="text-sm font-medium text-slate-800 truncate">{levelName}</span>
+          <StatusBadge label={status} className="flex-shrink-0" />
         </div>
-        <span className="text-sm text-gray-600 flex-shrink-0 ml-2">{enrolled} / {max}</span>
+        <span className="text-sm text-slate-600 flex-shrink-0 ml-2">{enrolled} / {max}</span>
       </div>
-      <div className="w-full bg-gray-200 rounded-full h-2">
+      <div className="w-full bg-slate-200 rounded-full h-2">
         <div className={`${barColor} h-2 rounded-full transition-all`} style={{ width: `${pct}%` }} />
       </div>
     </div>
@@ -184,17 +183,16 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   return (
     <div className="p-4 sm:p-6">
 
-      {/* Header */}
-      <div className="flex flex-wrap justify-between items-center gap-2 mb-4 sm:mb-6">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Dashboard</h1>
-          <p className="text-xs text-gray-500 mt-0.5">High-level theater operations, live action items, and conservatory statistics.</p>
-        </div>
-        <div className="flex items-center gap-3">
-          {loadedAt && <p className="text-xs text-gray-400">Updated at {loadedAt}</p>}
-          <TicketingSyncButton />
-        </div>
-      </div>
+      <PageHeader
+        title="Dashboard"
+        subtitle="High-level theater operations, live action items, and conservatory statistics."
+        actions={
+          <div className="flex items-center gap-3">
+            {loadedAt && <p className="text-xs text-slate-400">Updated at {loadedAt}</p>}
+            <TicketingSyncButton />
+          </div>
+        }
+      />
 
       {/* OPERATIONS & ACTION ITEMS BANNER */}
       {crmOverview && (crmOverview.pendingRentalsCount > 0 || crmOverview.openInquiriesCount > 0 || crmOverview.unsignedWelcomePackagesCount > 0 || crmOverview.pendingRefundsCount > 0 || crmOverview.pendingMakeupsCount > 0) && (
@@ -280,13 +278,13 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
 
       {/* ROW 1: KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-4 mb-6">
-        <StatCard title="Total Personnel"  value={stats.totalPersonnel}                              icon="👥" color="red" onClick={() => onNavigate?.('personnel-management')} />
-        <StatCard title="Active Students"  value={stats.studentsActive ?? stats.activeStudents}      icon="🎓" color="gold" onClick={() => onNavigate?.('student-directory')} />
-        <StatCard title="Scheduled Shows"  value={stats.scheduledShows}                              icon="🎪" color="red" onClick={() => onNavigate?.('show-management')} />
-        <StatCard title="Active Classes"   value={stats.activeClasses}                               icon="📚" color="gold" onClick={() => onNavigate?.('class-management')} />
-        <StatCard title="Upcoming Workshops" value={stats.upcomingWorkshops}                         icon="🧠" color="red" onClick={() => onNavigate?.('workshops')} />
-        <StatCard title="Cast Members"     value={stats.totalCastMembers}                            icon="🎭" color="red" onClick={() => onNavigate?.('cast')} />
-        <StatCard title="Bartenders"       value={stats.activeBartenders ?? stats.totalBartenders}   icon="🍺" color="gold" onClick={() => onNavigate?.('bartenders')} />
+        <StatCard title="Total Personnel"  value={stats.totalPersonnel}                              icon="👥" color="blue"   onClick={() => onNavigate?.('personnel-management')} />
+        <StatCard title="Active Students"  value={stats.studentsActive ?? stats.activeStudents}      icon="🎓" color="green"  onClick={() => onNavigate?.('student-directory')} />
+        <StatCard title="Scheduled Shows"  value={stats.scheduledShows}                              icon="🎪" color="purple" onClick={() => onNavigate?.('show-management')} />
+        <StatCard title="Active Classes"   value={stats.activeClasses}                               icon="📚" color="blue"   onClick={() => onNavigate?.('class-management')} />
+        <StatCard title="Upcoming Workshops" value={stats.upcomingWorkshops}                         icon="🧠" color="orange" onClick={() => onNavigate?.('workshops')} />
+        <StatCard title="Cast Members"     value={stats.totalCastMembers}                            icon="🎭" color="purple" onClick={() => onNavigate?.('cast')} />
+        <StatCard title="Bartenders"       value={stats.activeBartenders ?? stats.totalBartenders}   icon="🍺" color="gold"   onClick={() => onNavigate?.('bartenders')} />
       </div>
 
       {/* ROW 2: Status Distribution Panels */}
@@ -294,66 +292,66 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
 
         <div 
           onClick={() => onNavigate?.('show-management')}
-          className="bg-white rounded-lg shadow-sm border p-5 cursor-pointer hover:border-gray-300 hover:shadow-md transition-all"
+          className="bg-white rounded-xl shadow-card border border-slate-200/80 p-5 cursor-pointer hover:border-slate-300 hover:shadow-card-hover transition-all"
         >
           <div className="flex items-center justify-between mb-1">
-            <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Show Status</h2>
-            <span className="text-[11px] text-blue-600 font-semibold hover:underline">View &rarr;</span>
+            <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Show Status</h2>
+            <span className="text-[11px] text-primary-600 font-semibold hover:underline">View &rarr;</span>
           </div>
-          <p className="text-2xl font-bold text-gray-900 mb-3">{stats.totalShows} Total</p>
+          <p className="text-2xl font-bold text-slate-900 mb-3">{stats.totalShows} Total</p>
           <SegmentedBar segments={[
-            { label: 'Scheduled', count: stats.scheduledShows, color: 'bg-red-500'    },
-            { label: 'Canceled',  count: stats.canceledShows,  color: 'bg-gray-500'   },
+            { label: 'Scheduled', count: stats.scheduledShows, color: 'bg-emerald-500' },
+            { label: 'Canceled',  count: stats.canceledShows,  color: 'bg-slate-400'   },
           ]} />
         </div>
 
         <div 
           onClick={() => onNavigate?.('student-directory')}
-          className="bg-white rounded-lg shadow-sm border p-5 cursor-pointer hover:border-gray-300 hover:shadow-md transition-all"
+          className="bg-white rounded-xl shadow-card border border-slate-200/80 p-5 cursor-pointer hover:border-slate-300 hover:shadow-card-hover transition-all"
         >
           <div className="flex items-center justify-between mb-1">
-            <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Student Status</h2>
-            <span className="text-[11px] text-blue-600 font-semibold hover:underline">View &rarr;</span>
+            <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Student Status</h2>
+            <span className="text-[11px] text-primary-600 font-semibold hover:underline">View &rarr;</span>
           </div>
-          <p className="text-2xl font-bold text-gray-900 mb-3">{stats.totalStudents} Total</p>
+          <p className="text-2xl font-bold text-slate-900 mb-3">{stats.totalStudents} Total</p>
           <SegmentedBar segments={[
-            { label: 'Active',    count: stats.studentsActive,    color: 'bg-red-500'    },
-            { label: 'Inactive',  count: stats.studentsInactive,  color: 'bg-gray-400'   },
-            { label: 'Graduated', count: stats.studentsGraduated, color: 'bg-yellow-500' },
+            { label: 'Active',    count: stats.studentsActive,    color: 'bg-emerald-500' },
+            { label: 'Inactive',  count: stats.studentsInactive,  color: 'bg-slate-400'   },
+            { label: 'Graduated', count: stats.studentsGraduated, color: 'bg-blue-500'    },
           ]} />
         </div>
 
         <div 
           onClick={() => onNavigate?.('class-management')}
-          className="bg-white rounded-lg shadow-sm border p-5 cursor-pointer hover:border-gray-300 hover:shadow-md transition-all"
+          className="bg-white rounded-xl shadow-card border border-slate-200/80 p-5 cursor-pointer hover:border-slate-300 hover:shadow-card-hover transition-all"
         >
           <div className="flex items-center justify-between mb-1">
-            <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Class Status</h2>
-            <span className="text-[11px] text-blue-600 font-semibold hover:underline">View &rarr;</span>
+            <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Class Status</h2>
+            <span className="text-[11px] text-primary-600 font-semibold hover:underline">View &rarr;</span>
           </div>
-          <p className="text-2xl font-bold text-gray-900 mb-3">{stats.totalClasses} Total</p>
+          <p className="text-2xl font-bold text-slate-900 mb-3">{stats.totalClasses} Total</p>
           <SegmentedBar segments={[
-            { label: 'Upcoming',    count: stats.upcomingClasses,    color: 'bg-yellow-400' },
-            { label: 'In Progress', count: stats.inProgressClasses,  color: 'bg-red-500'    },
-            { label: 'Completed',   count: stats.completedClasses,   color: 'bg-zinc-400'   },
-            { label: 'Cancelled',   count: stats.cancelledClasses,   color: 'bg-gray-600'   },
+            { label: 'Upcoming',    count: stats.upcomingClasses,    color: 'bg-blue-500'    },
+            { label: 'In Progress', count: stats.inProgressClasses,  color: 'bg-emerald-500' },
+            { label: 'Completed',   count: stats.completedClasses,   color: 'bg-slate-400'   },
+            { label: 'Cancelled',   count: stats.cancelledClasses,   color: 'bg-rose-500'    },
           ]} />
         </div>
 
         <div 
           onClick={() => onNavigate?.('workshops')}
-          className="bg-white rounded-lg shadow-sm border p-5 cursor-pointer hover:border-gray-300 hover:shadow-md transition-all"
+          className="bg-white rounded-xl shadow-card border border-slate-200/80 p-5 cursor-pointer hover:border-slate-300 hover:shadow-card-hover transition-all"
         >
           <div className="flex items-center justify-between mb-1">
-            <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Workshop Status</h2>
-            <span className="text-[11px] text-blue-600 font-semibold hover:underline">View &rarr;</span>
+            <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Workshop Status</h2>
+            <span className="text-[11px] text-primary-600 font-semibold hover:underline">View &rarr;</span>
           </div>
-          <p className="text-2xl font-bold text-gray-900 mb-3">{stats.totalWorkshops} Total</p>
+          <p className="text-2xl font-bold text-slate-900 mb-3">{stats.totalWorkshops} Total</p>
           <SegmentedBar segments={[
-            { label: 'Upcoming',    count: stats.upcomingWorkshops,    color: 'bg-blue-500'  },
-            { label: 'In Progress', count: stats.inProgressWorkshops,  color: 'bg-red-500'   },
-            { label: 'Completed',   count: stats.completedWorkshops,   color: 'bg-zinc-400'  },
-            { label: 'Cancelled',   count: stats.cancelledWorkshops,   color: 'bg-gray-600'  },
+            { label: 'Upcoming',    count: stats.upcomingWorkshops,    color: 'bg-blue-500'    },
+            { label: 'In Progress', count: stats.inProgressWorkshops,  color: 'bg-emerald-500' },
+            { label: 'Completed',   count: stats.completedWorkshops,   color: 'bg-slate-400'   },
+            { label: 'Cancelled',   count: stats.cancelledWorkshops,   color: 'bg-rose-500'    },
           ]} />
         </div>
       </div>

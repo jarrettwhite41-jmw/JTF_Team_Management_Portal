@@ -3,6 +3,7 @@ import { PersonCard } from '../components/personnel/PersonCard';
 import { PersonnelModal } from '../components/personnel/PersonnelModal';
 import { Loader } from '../components/common/Loader';
 import { Message } from '../components/common/Message';
+import { PageHeader } from '../components/common/PageHeader';
 import { Personnel, PersonnelWithDetails, ModalMode, PersonnelDeletionDependencies } from '../types';
 import { gasService } from '../services/googleAppsScript';
 
@@ -286,15 +287,18 @@ export const PersonnelDirectory: React.FC = () => {
 
   return (
     <div className="p-4 sm:p-6">
-      <div className="flex flex-wrap justify-between items-center gap-2 mb-4 sm:mb-6">
-        <h1 className="text-2xl font-bold text-gray-900">Personnel Directory</h1>
-        <button
-          onClick={handleAddNew}
-          className="px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors"
-        >
-          Add New Person
-        </button>
-      </div>
+      <PageHeader
+        title="Company Roster"
+        subtitle="Master directory of all students, cast, crew, instructors, and directors."
+        actions={
+          <button
+            onClick={handleAddNew}
+            className="px-4 py-2 bg-primary-600 text-white text-sm font-medium rounded-lg hover:bg-primary-700 transition-colors shadow-sm"
+          >
+            + Add New Person
+          </button>
+        }
+      />
 
       {message && (
         <div className="mb-4">

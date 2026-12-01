@@ -32,6 +32,13 @@ import { ContextualHelpDrawer } from './components/common/ContextualHelpDrawer';
 import { TEAM_PORTAL_GUIDE_DATA } from './constants/portalGuides';
 import { authService } from './services/authService';
 import { isSupabaseConfigured } from './services/supabaseClient';
+import {
+  canAccessPage,
+  getPageMeta,
+  MANAGEMENT_NAV_GROUPS,
+  TOP_LEVEL_NAV_ITEMS,
+  UTILITY_NAV_ITEMS,
+} from './constants/navigation';
 import { PageType, PortalAccessRole, PortalNavigationContext } from './types';
 
 const TEAM_PAGE_STORAGE_KEY = 'team:current-page';
@@ -57,23 +64,6 @@ const getInitialSelectedStudent = (): number | null => {
   if (!saved) return null;
   const parsed = Number(saved);
   return Number.isFinite(parsed) ? parsed : null;
-};
-
-const canAccessPage = (role: PortalAccessRole, page: PageType): boolean => {
-  const adminPages: PageType[] = [
-    'personnel-management', 'personnel', 'cast', 'crew', 'bartenders',
-    'class-management', 'classes', 'show-management', 'shows', 'corporate-gigs', 'ticketing', 'games', 'workshops',
-    'special-guests', 'teacher-management', 'director-management', 'portal-access',
-    'data-import', 'inventory', 'scheduling', 'student-directory', 'student-profile', 'skills-management', 'season-planner', 'business-metrics', 'settings',
-  ];
-
-  if (role === 'admin' || role === 'manager') return true;
-  if (role === 'director') return ['dashboard', 'scheduling', 'show-management', 'shows', 'ticketing', 'crew', 'cast', 'special-guests', 'director-management'].includes(page);
-  if (role === 'teacher') return ['dashboard', 'scheduling', 'class-management', 'classes', 'student-directory', 'student-profile', 'teacher-management', 'workshops', 'skills-management'].includes(page);
-  if (role === 'cast') return ['dashboard', 'scheduling', 'cast', 'shows', 'show-management'].includes(page);
-  if (role === 'student') return ['dashboard'].includes(page);
-
-  return !adminPages.includes(page) || page === 'dashboard';
 };
 
 const App: React.FC = () => {
@@ -376,54 +366,18 @@ const App: React.FC = () => {
     );
   }
 
-  const mobileTopLevelSections = ([
-    { id: 'dashboard' as PageType, label: 'Dashboard', icon: '📊' },
-    { id: 'business-metrics' as PageType, label: 'Insights & Metrics', icon: '📈' },
-    { id: 'scheduling' as PageType, label: 'Schedule', icon: '📅' },
-    { id: 'ticketing' as PageType, label: 'Ticketing & Sales', icon: '🎟️' },
-    { id: 'inventory' as PageType, label: 'Inventory', icon: '📦' },
-    { id: 'data-import' as PageType, label: 'Import Center', icon: '⬆️' },
-  ]).filter((item) => canAccessPage(userRole, item.id));
+  const mobileTopLevelSections = [
+    ...TOP_LEVEL_NAV_ITEMS,
+    ...UTILITY_NAV_ITEMS,
+  ].filter((item) => canAccessPage(userRole, item.id));
 
-  const mobileSectionGroups: Array<{ label: string; icon: string; pages: Array<{ id: PageType; label: string; icon: string }> }> = [
-    {
-      label: 'Shows & Production',
-      icon: '🎭',
-      pages: ([
-        { id: 'show-management' as PageType, label: 'Shows', icon: '🎬' },
-        { id: 'corporate-gigs' as PageType, label: 'Corporate Gigs', icon: '💼' },
-        { id: 'ticketing' as PageType, label: 'Ticketing & Sales', icon: '🎟️' },
-        { id: 'crew' as PageType, label: 'Crew Assignments', icon: '🛠️' },
-        { id: 'cast' as PageType, label: 'Cast Management', icon: '🎭' },
-        { id: 'bartenders' as PageType, label: 'Bartender Management', icon: '🍺' },
-        { id: 'games' as PageType, label: 'Games', icon: '🎲' },
-      ]).filter((item) => canAccessPage(userRole, item.id)),
-    },
-    {
-      label: 'People & Staffing',
-      icon: '👥',
-      pages: ([
-        { id: 'personnel-management' as PageType, label: 'Personnel Directory', icon: '🗂️' },
-        { id: 'teacher-management' as PageType, label: 'Teacher Management', icon: '🧑‍🏫' },
-        { id: 'director-management' as PageType, label: 'Director Management', icon: '🎬' },
-        { id: 'special-guests' as PageType, label: 'Special Guests', icon: '🎤' },
-        { id: 'portal-access' as PageType, label: 'Portal Access', icon: '🔐' },
-        { id: 'settings' as PageType, label: 'Settings', icon: '⚙️' },
-        { id: 'account-recovery' as PageType, label: 'Account Recovery', icon: '🔧' },
-      ]).filter((item) => canAccessPage(userRole, item.id)),
-    },
-    {
-      label: 'Classes & Education',
-      icon: '📘',
-      pages: ([
-        { id: 'season-planner' as PageType, label: 'Season & Curriculum Planner', icon: '🗓️' },
-        { id: 'class-management' as PageType, label: 'Classes', icon: '📘' },
-        { id: 'student-directory' as PageType, label: 'Student Directory', icon: '🎓' },
-        { id: 'workshops' as PageType, label: 'Workshops', icon: '🧠' },
-        { id: 'skills-management' as PageType, label: 'Skills', icon: '⭐' },
-      ]).filter((item) => canAccessPage(userRole, item.id)),
-    },
-  ].filter((group) => group.pages.length > 0);
+  const mobileSectionGroups = MANAGEMENT_NAV_GROUPS.map((group) => ({
+    label: group.label,
+    icon: group.icon,
+    pages: group.children.filter((item) => canAccessPage(userRole, item.id)),
+  })).filter((group) => group.pages.length > 0);
+
+  const currentPageMeta = getPageMeta(currentPage);
 
   const handleMobileNavigate = (page: PageType) => {
     if (canAccessPage(userRole, page)) {
@@ -499,8 +453,16 @@ const App: React.FC = () => {
               <span className="hidden sm:inline">Help & Guide</span>
             </button>
           </div>
-          <div className="flex items-center gap-2">
-            <p className="text-xs uppercase tracking-wide text-slate-500">{currentPage.replace(/-/g, ' ')}</p>
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 min-w-0">
+            {currentPageMeta.groupLabel && (
+              <span className="hidden sm:inline text-slate-400 truncate">
+                {currentPageMeta.groupLabel} /
+              </span>
+            )}
+            <span className="font-semibold text-slate-800 truncate flex items-center gap-1">
+              <span>{currentPageMeta.icon}</span>
+              <span>{currentPageMeta.title}</span>
+            </span>
           </div>
         </div>
         {renderPage()}
@@ -635,8 +597,8 @@ const App: React.FC = () => {
               onClick={() => handleMobileNavigate('data-import')}
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50"
             >
-              <span className="mr-2">⬆️</span>
-              Import Center
+              <span className="mr-2">📊</span>
+              Spreadsheet Import
             </button>
           )}
           <button

@@ -13,6 +13,7 @@ import {
 } from '../services/crmService';
 import { Loader } from '../components/common/Loader';
 import { Message } from '../components/common/Message';
+import { PageHeader } from '../components/common/PageHeader';
 import { supabaseService } from '../services/supabaseService';
 import { Personnel } from '../types';
 import { SpreadsheetImportModal } from '../components/SpreadsheetImportModal';
@@ -685,15 +686,10 @@ export const OperationsCRM: React.FC<OperationsCRMProps> = ({ initialTab = 'sche
 
   return (
     <div className="p-4 sm:p-6 w-full max-w-[1700px] mx-auto space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-4">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 tracking-tight">Theater CRM & Operations</h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Centralized room scheduling, ticket refunds, student class credits & makeups, venue rentals, and customer inquiry logs.
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        title="Theater CRM & Operations"
+        subtitle="Centralized room scheduling, ticket refunds, student class credits & makeups, venue rentals, and customer inquiry logs."
+      />
 
       {message && (
         <Message type={message.type} message={message.text} onClose={() => setMessage(null)} />
@@ -716,14 +712,14 @@ export const OperationsCRM: React.FC<OperationsCRMProps> = ({ initialTab = 'sche
             onClick={() => setActiveTab('student_leads')}
             className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-all text-left ${
               activeTab === 'student_leads'
-                ? 'bg-amber-600 text-white shadow-sm ring-2 ring-amber-600/20'
+                ? 'bg-primary-600 text-white shadow-sm ring-2 ring-primary-600/20'
                 : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/60'
             }`}
           >
             <span className="text-base shrink-0">🎓</span>
             <div className="min-w-0">
               <span className="block leading-tight truncate">Student Leads</span>
-              <span className={`text-[10px] block font-normal leading-tight ${activeTab === 'student_leads' ? 'text-amber-200' : 'text-slate-400'}`}>
+              <span className={`text-[10px] block font-normal leading-tight ${activeTab === 'student_leads' ? 'text-primary-100' : 'text-slate-400'}`}>
                 Interest & demand
               </span>
             </div>
@@ -734,14 +730,14 @@ export const OperationsCRM: React.FC<OperationsCRMProps> = ({ initialTab = 'sche
             onClick={() => setActiveTab('rentals')}
             className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-all text-left ${
               activeTab === 'rentals'
-                ? 'bg-indigo-600 text-white shadow-sm ring-2 ring-indigo-600/20'
+                ? 'bg-primary-600 text-white shadow-sm ring-2 ring-primary-600/20'
                 : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/60'
             }`}
           >
             <span className="text-base shrink-0">🏢</span>
             <div className="min-w-0">
               <span className="block leading-tight truncate">Rentals & Deals</span>
-              <span className={`text-[10px] block font-normal leading-tight ${activeTab === 'rentals' ? 'text-indigo-200' : 'text-slate-400'}`}>
+              <span className={`text-[10px] block font-normal leading-tight ${activeTab === 'rentals' ? 'text-primary-100' : 'text-slate-400'}`}>
                 Bookings & pipeline
               </span>
             </div>
@@ -751,14 +747,14 @@ export const OperationsCRM: React.FC<OperationsCRMProps> = ({ initialTab = 'sche
             onClick={() => setActiveTab('outreach_leads')}
             className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-all text-left ${
               activeTab === 'outreach_leads'
-                ? 'bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-600/20'
+                ? 'bg-primary-600 text-white shadow-sm ring-2 ring-primary-600/20'
                 : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/60'
             }`}
           >
             <span className="text-base shrink-0">🎯</span>
             <div className="min-w-0">
               <span className="block leading-tight truncate">Outreach & Leads</span>
-              <span className={`text-[10px] block font-normal leading-tight ${activeTab === 'outreach_leads' ? 'text-emerald-200' : 'text-slate-400'}`}>
+              <span className={`text-[10px] block font-normal leading-tight ${activeTab === 'outreach_leads' ? 'text-primary-100' : 'text-slate-400'}`}>
                 Accounts & outreach
               </span>
             </div>

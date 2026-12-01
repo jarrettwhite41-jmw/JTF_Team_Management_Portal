@@ -4,6 +4,7 @@ import { ClassManagementModal } from '../components/classes/ClassManagementModal
 import { ClassEditModal } from '../components/classes/ClassEditModal';
 import { Loader } from '../components/common/Loader';
 import { Message } from '../components/common/Message';
+import { PageHeader } from '../components/common/PageHeader';
 import { PageType } from '../types';
 import { gasService } from '../services/googleAppsScript';
 import { supabaseService } from '../services/supabaseService';
@@ -137,52 +138,51 @@ export const ClassRegistration: React.FC<ClassRegistrationProps> = ({ onNavigate
 
   return (
     <div className="p-4 sm:p-6 w-full max-w-[1700px] mx-auto">
-      {/* Header */}
-      <div className="mb-4 sm:mb-6">
-        <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
-          <div>
-            <h1 className="text-3xl font-bold text-gray-900">Class Management</h1>
-            <p className="text-gray-600 mt-1">Manage class offerings, rosters, and attendance</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+      <PageHeader
+        title="Class Offerings"
+        subtitle="Manage conservatory class offerings, student rosters, and attendance."
+        actions={
+          <>
             <button
               onClick={() => onNavigate?.('student-directory')}
-              className="px-3 py-2 rounded-lg border border-gray-300 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
+              className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
             >
-              Go to Student Management
+              Student Directory
             </button>
             <button
               onClick={() => onNavigate?.('teacher-management')}
-              className="px-3 py-2 rounded-lg border border-gray-300 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
+              className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
             >
-              Go to Teacher Management
+              Instructors
             </button>
             <button
               onClick={() => onNavigate?.('special-guests')}
-              className="px-3 py-2 rounded-lg border border-gray-300 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
+              className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
             >
-              Go to Special Guests
+              Guest Artists
             </button>
             <button
               onClick={() => setShowNewClassModal(true)}
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors flex items-center gap-2"
+              className="px-4 py-2 bg-primary-600 text-white text-sm font-medium rounded-lg hover:bg-primary-700 transition-colors shadow-sm flex items-center gap-1.5"
             >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
               </svg>
               New Class
             </button>
-          </div>
-        </div>
+          </>
+        }
+      />
 
-        {message && (
+      {message && (
+        <div className="mb-4">
           <Message
             type={message.type}
             message={message.text}
             onClose={() => setMessage(null)}
           />
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Filters */}
       <div className="mb-4 sm:mb-6 space-y-4">

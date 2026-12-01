@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Loader } from '../components/common/Loader';
 import { Message } from '../components/common/Message';
+import { PageHeader } from '../components/common/PageHeader';
 import { CalendarEvent, ShowWithDetails, ClassWithDetails } from '../types';
 import { gasService } from '../services/googleAppsScript';
 
@@ -116,7 +117,10 @@ export const Scheduling: React.FC = () => {
 
   return (
     <div className="p-4 sm:p-6">
-      <h1 className="text-2xl font-bold text-gray-900 mb-4 sm:mb-6">Schedule</h1>
+      <PageHeader
+        title="Schedule"
+        subtitle="Monthly theater calendar combining shows and conservatory classes."
+      />
 
       {message && (
         <div className="mb-4">
