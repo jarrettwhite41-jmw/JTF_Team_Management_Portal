@@ -280,6 +280,16 @@ Deno.serve(async (req) => {
       throw new Error('Square returned orders with missing or duplicate IDs.');
     }
     const managedOrderIds = new Set(managed.map((item) => item.order_id));
+    const ordersById = new Map(orders.filter((order): order is SquareOrder & { id: string } => !!order.id)
+      .map((order) => [order.id, order]));
+    const isTheaterOrder = (order: SquareOrder) => {
+      const admissionItems = order.line_items?.filter((item) =>
+        theaterTicketNames.has((item.name || '').trim().toLowerCase())
+      ) ?? [];
+      if (!admissionItems.length || !order.created_at) return false;
+      const orderDateStr = localDate(new Date(order.created_at));
+      return (eligibleShowsByDate.get(orderDateStr)?.length ?? 0) > 0 || managedDates.has(orderDateStr);
+    };
     const excludedOrderIds = new Set(orders.filter((order) =>
       order.id && !managedOrderIds.has(order.id) && Array.isArray(order.line_items) &&
       (!order.returns || (Array.isArray(order.returns) && order.returns.length === 0)) &&
@@ -307,7 +317,16 @@ Deno.serve(async (req) => {
           throw new Error('Square returned a refund with an unknown status.');
         }
         if (refund.status === 'REJECTED' || refund.status === 'FAILED') continue;
-        if (typeof refund.order_id === 'string' && excludedOrderIds.has(refund.order_id)) continue;
+        if (typeof refund.order_id === 'string') {
+          if (excludedOrderIds.has(refund.order_id)) continue;
+          const matchingOrder = ordersById.get(refund.order_id);
+          const hasReturns = !!matchingOrder?.returns &&
+            (!Array.isArray(matchingOrder.returns) || matchingOrder.returns.length > 0);
+          if (!managedOrderIds.has(refund.order_id) && !hasReturns &&
+              (!matchingOrder || !isTheaterOrder(matchingOrder))) {
+            continue;
+          }
+        }
         throw new Error('Square returned a refund needing review. Sales were not synced.');
       }
       refundCursor = page.cursor;
@@ -327,7 +346,7 @@ Deno.serve(async (req) => {
     orders.forEach((o) => {
       if ((o.refunds && (!Array.isArray(o.refunds) || o.refunds.length > 0)) ||
           (o.returns && (!Array.isArray(o.returns) || o.returns.length > 0))) {
-        if (!o.id || !excludedOrderIds.has(o.id)) {
+        if (o.id && !excludedOrderIds.has(o.id) && (managedOrderIds.has(o.id) || isTheaterOrder(o))) {
           throw new Error('Square returned a refund or return. Sales need review before syncing.');
         }
       }

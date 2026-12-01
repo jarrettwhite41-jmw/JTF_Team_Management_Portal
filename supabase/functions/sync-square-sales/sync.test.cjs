@@ -165,6 +165,18 @@ test('does not write sales when a Square order contains a refund or return', asy
   }
 });
 
+test('ignores refunds for non-theater items or unlisted show dates', async () => {
+  const { handler, writes } = setup(
+    async () => new Response(JSON.stringify({ orders: [order(1000)] })),
+    null,
+    undefined,
+    async () => new Response(JSON.stringify({ refunds: [{ status: 'COMPLETED', order_id: 'unrelated-bar-order' }] })),
+  );
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  assert.equal(writes.find((item) => item.table === 'show_ticketing').data[0].sold_count, 1);
+});
+
 test('stops without writes when a separate refund affects an order', async () => {
   const { handler, writes } = setup(
     async () => new Response(JSON.stringify({ orders: [order(1000)] })),
