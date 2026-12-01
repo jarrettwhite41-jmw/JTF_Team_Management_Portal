@@ -38,6 +38,16 @@ const emptyForm = {
   ProgramCategory: 'standard' as ProgramCategory,
   AttendanceEstimate: '',
   Notes: '',
+  CastSignupEnabled: true,
+  CastSignupDeadlineAt: '',
+};
+
+const toLocalDateTimeInput = (value: string | null | undefined) => {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return localDate.toISOString().slice(0, 16);
 };
 
 const toDateInputValue = (value: Date | string | undefined) => {
@@ -130,13 +140,15 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, onCl
         ProgramCategory: show.ProgramCategory === 'jtf_presents' ? 'jtf_presents' : 'standard',
         AttendanceEstimate: show.AttendanceEstimate == null ? '' : String(show.AttendanceEstimate),
         Notes: show.Notes || '',
+        CastSignupEnabled: show.CastSignupEnabled ?? false,
+        CastSignupDeadlineAt: toLocalDateTimeInput(show.CastSignupDeadlineAt),
       });
     } else {
       setForm(emptyForm);
     }
   }, [isOpen, show]);
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
     if (name === 'ShowTypeID') {
       const inferredCategory = inferCategoryFromTypeId(value);
@@ -182,6 +194,19 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, onCl
           : null,
         Notes: form.ProgramCategory === 'jtf_presents' ? form.Notes.trim() : null,
       };
+
+      if (!show || typeof show.CastSignupEnabled === 'boolean') {
+        payload.CastSignupEnabled = form.CastSignupEnabled;
+        const originalDeadline = toLocalDateTimeInput(show?.CastSignupDeadlineAt);
+        if (!show || form.CastSignupDeadlineAt !== originalDeadline) {
+          const deadline = form.CastSignupDeadlineAt ? new Date(form.CastSignupDeadlineAt) : null;
+          if (deadline && Number.isNaN(deadline.getTime())) {
+            setMessage({ type: 'error', text: 'Enter a valid cast signup deadline.' });
+            return;
+          }
+          payload.CastSignupDeadlineAt = deadline ? deadline.toISOString() : null;
+        }
+      }
 
       const response = show
         ? await gasService.updateShow(show.ShowID, payload)
@@ -349,6 +374,34 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, onCl
                   )}
                 </select>
               </div>
+
+              <fieldset className="rounded-lg border border-gray-200 p-4 space-y-3">
+                <legend className="px-1 text-sm font-medium text-gray-700">Cast availability</legend>
+                {show && typeof show.CastSignupEnabled !== 'boolean' ? (
+                  <p className="text-sm text-red-700">Cast signup settings are unavailable for this show. Check the database schema before changing them.</p>
+                ) : (
+                  <>
+                    <label className="flex items-center gap-2 text-sm text-gray-700">
+                      <input
+                        type="checkbox"
+                        checked={form.CastSignupEnabled}
+                        onChange={(event) => setForm(prev => ({ ...prev, CastSignupEnabled: event.target.checked }))}
+                      />
+                      Allow cast availability submissions
+                    </label>
+                    <label className="block text-sm font-medium text-gray-700">
+                      Signup deadline (your local time; optional)
+                      <input
+                        type="datetime-local"
+                        name="CastSignupDeadlineAt"
+                        value={form.CastSignupDeadlineAt}
+                        onChange={handleChange}
+                        className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-primary-500 focus:ring-2 focus:ring-primary-500"
+                      />
+                    </label>
+                  </>
+                )}
+              </fieldset>
 
               {form.ProgramCategory === 'jtf_presents' && (
                 <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-4 space-y-4">

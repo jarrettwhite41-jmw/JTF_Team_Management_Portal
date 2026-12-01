@@ -1910,6 +1910,8 @@ class SupabaseService {
         DirectorID: show.director_id,
         Venue: show.venue,
         Status: show.status,
+        CastSignupEnabled: show.cast_signup_enabled,
+        CastSignupDeadlineAt: show.cast_signup_deadline_at,
         ProgramCategory: this.normalizeProgramCategory(show.program_category),
         WorkflowProfile: this.normalizeWorkflowProfile(show.workflow_profile, this.normalizeProgramCategory(show.program_category)),
         AttendanceEstimate: this.normalizeAttendanceEstimate(show.attendance_estimate),
@@ -2014,6 +2016,8 @@ class SupabaseService {
           DirectorID: show.director_id,
           Venue: show.venue,
           Status: show.status,
+          CastSignupEnabled: show.cast_signup_enabled,
+          CastSignupDeadlineAt: show.cast_signup_deadline_at,
           ShowTypeName: show.show_types?.show_type_name || '',
           ProgramCategory: category,
           WorkflowProfile: workflowProfile,
@@ -2054,6 +2058,8 @@ class SupabaseService {
         workflow_profile: workflowProfile,
         attendance_estimate: show.AttendanceEstimate ?? null,
         notes: show.Notes ?? null,
+        ...(show.CastSignupEnabled !== undefined ? { cast_signup_enabled: show.CastSignupEnabled } : {}),
+        ...(show.CastSignupDeadlineAt !== undefined ? { cast_signup_deadline_at: show.CastSignupDeadlineAt } : {}),
       };
 
       let { data, error } = await this.client
@@ -2075,6 +2081,8 @@ class SupabaseService {
               status: show.Status,
               attendance_estimate: show.AttendanceEstimate ?? null,
               notes: show.Notes ?? null,
+              ...(show.CastSignupEnabled !== undefined ? { cast_signup_enabled: show.CastSignupEnabled } : {}),
+              ...(show.CastSignupDeadlineAt !== undefined ? { cast_signup_deadline_at: show.CastSignupDeadlineAt } : {}),
             },
           ])
           .select()
@@ -2442,6 +2450,8 @@ class SupabaseService {
       if ('Notes' in show) {
         updates.notes = show.Notes ?? null;
       }
+      if (show.CastSignupEnabled !== undefined) updates.cast_signup_enabled = show.CastSignupEnabled;
+      if (show.CastSignupDeadlineAt !== undefined) updates.cast_signup_deadline_at = show.CastSignupDeadlineAt;
 
       let { data, error } = await this.client
         .from('show_information')

@@ -59,31 +59,23 @@ class AuthService {
       return { success: false, role: null, personnelId: null, error: 'No active Team portal access found.' };
     }
 
-    const emailLookup = await supabase
-      .from('portal_user_access')
-      .select('portal_role,is_active,personnel_id')
-      .eq('portal_name', 'team')
-      .eq('login_email', email.trim().toLowerCase())
+    const linkResult = await supabase
+      .rpc('link_portal_user_access', { p_portal_name: 'team' })
       .maybeSingle<PortalAccessRow>();
 
-    if (emailLookup.error) {
-      return { success: false, role: null, personnelId: null, error: emailLookup.error.message };
+    if (linkResult.error || !linkResult.data?.is_active) {
+      return {
+        success: false,
+        role: null,
+        personnelId: null,
+        error: linkResult.error?.message || 'No active Team portal access found.',
+      };
     }
-
-    if (!emailLookup.data || !emailLookup.data.is_active) {
-      return { success: false, role: null, personnelId: null, error: 'No active Team portal access found.' };
-    }
-
-    await supabase
-      .from('portal_user_access')
-      .update({ auth_user_id: authUserId })
-      .eq('portal_name', 'team')
-      .eq('login_email', email.trim().toLowerCase());
 
     return {
       success: true,
-      role: emailLookup.data.portal_role,
-      personnelId: emailLookup.data.personnel_id ?? null,
+      role: linkResult.data.portal_role,
+      personnelId: linkResult.data.personnel_id ?? null,
     };
   }
 }

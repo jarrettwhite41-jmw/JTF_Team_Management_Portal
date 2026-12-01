@@ -245,8 +245,9 @@ const mockCrewMembers: CrewMemberWithDetails[] = [
   }
 ];
 
-// Check if running in development or production
-const isDevelopment = typeof google === 'undefined' || !google.script;
+const isDevelopment =
+  import.meta.env.DEV &&
+  import.meta.env.VITE_USE_MOCK_GAS === 'true';
 
 class GoogleAppsScriptService {
   // Generic method to handle API calls

@@ -21,6 +21,10 @@
         "/^git -C \"c:\\\\Users\\\\tatta\\\\JTF_Team_Management_Portal\" add \\. ; git -C \"c:\\\\Users\\\\tatta\\\\JTF_Team_Management_Portal\" commit -m \"feat: add stage production and cast chemistry analytics to business metrics\" ; git -C \"c:\\\\Users\\\\tatta\\\\JTF_Team_Management_Portal\" push origin feat/intuitive-theater-ux$/": {
             "approve": true,
             "matchCommandLine": true
+        },
+        "/^git -C \"c:\\\\Users\\\\tatta\\\\JTF_Cast_Portal\" add \\. ; git -C \"c:\\\\Users\\\\tatta\\\\JTF_Cast_Portal\" commit -m \"feat: add Stage Stats, Top of the Cast leaderboard, and chemistry analytics\" ; git -C \"c:\\\\Users\\\\tatta\\\\JTF_Cast_Portal\" push origin feat/intuitive-theater-ux$/": {
+            "approve": true,
+            "matchCommandLine": true
         }
     }
 }
