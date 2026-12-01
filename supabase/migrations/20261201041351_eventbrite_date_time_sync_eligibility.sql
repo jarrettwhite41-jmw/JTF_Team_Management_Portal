@@ -93,6 +93,8 @@ set search_path = ''
 as $$
 declare
   v_update record;
+  v_show record;
+  v_existing_event_id text;
   v_saved integer := 0;
 begin
   if not exists (
@@ -111,9 +113,10 @@ begin
 
   for v_update in
     select * from jsonb_to_recordset(p_updates) as u(
-      show_id integer, event_id text, event_start_local text,
+      show_id integer, event_id text, event_name text, event_start_local text,
       external_event_url text, total_capacity integer, sold_count integer,
-      gross_revenue numeric, ticket_status text
+      gross_revenue numeric, ticket_status text, automatic_match boolean,
+      expected_existing_event_id text
     ) order by show_id
   loop
     if v_update.show_id is null or v_update.event_id is null
@@ -126,9 +129,46 @@ begin
       raise exception 'Invalid Eventbrite sales update.';
     end if;
 
-    perform 1 from public.show_information s
+    select s.show_date, s.show_time, s.program_category, t.show_type_name
+      into v_show from public.show_information s
       join public.show_types t on t.show_type_id = s.show_type_id
       where s.show_id = v_update.show_id for update of s for share of t;
+
+    if v_update.automatic_match is true then
+      select external_event_id into v_existing_event_id
+        from public.show_ticketing
+        where show_id = v_update.show_id and platform = 'eventbrite' for update;
+      if v_show.show_date is null or v_show.show_time is null
+          or nullif(btrim(v_update.event_name), '') is null
+          or v_show.program_category = 'jtf_presents'
+          or lower(btrim(v_show.show_type_name)) = 'jtf presents'
+          or left(v_update.event_start_local, 10) <> v_show.show_date::text
+          or substring(v_update.event_start_local from 12 for 5)
+             is distinct from substring(v_show.show_time::text from 1 for 5)
+          or (select count(*) from public.show_information s
+              join public.show_types t on t.show_type_id = s.show_type_id
+              where s.show_date = v_show.show_date
+                and substring(s.show_time::text from 1 for 5) = substring(v_show.show_time::text from 1 for 5)
+                and s.program_category is distinct from 'jtf_presents'
+                and lower(btrim(t.show_type_name)) <> 'jtf presents') <> 1
+          or v_existing_event_id is distinct from v_update.expected_existing_event_id
+          or (v_existing_event_id is not null and v_existing_event_id <> v_update.event_id)
+          or exists (select 1 from public.eventbrite_auto_match_blocks where show_id = v_update.show_id)
+          or exists (select 1 from public.eventbrite_confirmed_links
+                     where show_id = v_update.show_id or event_id = v_update.event_id)
+          or exists (select 1 from public.show_ticketing
+                     where platform = 'eventbrite' and show_id <> v_update.show_id
+                       and external_event_id = v_update.event_id) then
+        raise exception 'An automatic Eventbrite match changed or needs review.';
+      end if;
+      insert into public.eventbrite_confirmed_links
+        (show_id, event_id, event_name, event_start_local, show_date, show_time,
+         show_type_name, confirmed_by, match_method)
+      values
+        (v_update.show_id, v_update.event_id, v_update.event_name, v_update.event_start_local,
+         v_show.show_date, v_show.show_time, v_show.show_type_name, p_user_id, 'automatic');
+    end if;
+
     if not exists (
       select 1
       from public.eventbrite_confirmed_links c

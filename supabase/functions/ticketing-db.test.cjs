@@ -47,6 +47,7 @@ test('Eventbrite confirmation is authorized, unique and rechecked atomically', a
   const db = await database([
     '20261129211517_eventbrite_confirmed_links.sql',
     '20261201013836_eventbrite_verified_sync_state.sql',
+    '20261201032635_eventbrite_automatic_matches.sql',
     '20261201041351_eventbrite_date_time_sync_eligibility.sql',
   ]);
   try {
@@ -86,6 +87,33 @@ test('Eventbrite confirmation is authorized, unique and rechecked atomically', a
     assert.equal((await db.query('select sold_count from public.show_ticketing')).rows[0].sold_count, 11);
     await db.exec('reset role; set role authenticated');
     await assert.rejects(db.query('select * from public.eventbrite_confirmed_links'), /permission denied/);
+  } finally {
+    await db.close();
+  }
+});
+
+test('automatic Eventbrite matches use unique date and time and respect removals', async () => {
+  const db = await database([
+    '20261129211517_eventbrite_confirmed_links.sql',
+    '20261201013836_eventbrite_verified_sync_state.sql',
+    '20261201032635_eventbrite_automatic_matches.sql',
+    '20261201041351_eventbrite_date_time_sync_eligibility.sql',
+  ]);
+  try {
+    const sale = { show_id: 1, event_id: '100', event_name: 'Different title',
+      event_start_local: '2026-11-28T21:00:00', external_event_url: '', total_capacity: 100,
+      sold_count: 10, gross_revenue: 125, ticket_status: 'closed',
+      automatic_match: true, expected_existing_event_id: null };
+    const save = (update) => db.query('select public.save_confirmed_eventbrite_sales($1, $2::jsonb)',
+      [member, JSON.stringify([update])]);
+    await assert.rejects(save(sale), /automatic Eventbrite match/);
+    await db.exec("update public.show_information set show_date = '2026-11-30' where show_id in (2, 5)");
+    await assert.rejects(save({ ...sale, event_start_local: '2026-11-28T20:00:00' }), /automatic Eventbrite match/);
+    await save(sale);
+    assert.equal((await db.query('select match_method from public.eventbrite_confirmed_links')).rows[0].match_method, 'automatic');
+    await db.query('select public.unconfirm_eventbrite_link($1,$2,$3)', [admin, 1, '100']);
+    await assert.rejects(save({ ...sale, expected_existing_event_id: '100' }), /automatic Eventbrite match/);
+    assert.equal((await db.query('select sold_count from public.show_ticketing')).rows[0].sold_count, 10);
   } finally {
     await db.close();
   }

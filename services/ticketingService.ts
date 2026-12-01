@@ -17,6 +17,8 @@ export interface EventbriteReviewShow {
   excluded: boolean;
   existingEventId: string | null;
   confirmedEventId: string | null;
+  matchMethod: 'manual' | 'automatic' | null;
+  autoMatchBlocked: boolean;
 }
 
 export interface EventbriteReviewEvent {

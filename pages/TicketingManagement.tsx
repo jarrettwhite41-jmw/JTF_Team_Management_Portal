@@ -362,7 +362,8 @@ export const TicketingManagement: React.FC = () => {
       {showSquareReview && <SquareUnassignedSales shows={summaries} onClose={() => setShowSquareReview(false)} onChanged={() => void loadAllData()} />}
       <p className="rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm text-orange-900">
         Totals include only known sales and may be incomplete. Remaining capacity is unavailable when links or Square sales need review.
-        Eventbrite links must be confirmed. Previously recorded Eventbrite figures are unverified and excluded from totals and capacity; they may belong to a different event.
+        Unique Eventbrite matches on date and time link during sync; other links need review.
+        Previously recorded Eventbrite figures are unverified and excluded from totals and capacity; they may belong to a different event.
         Provider availability is not automatically balanced.
       </p>
       {hasAmbiguousSquareDates && (
