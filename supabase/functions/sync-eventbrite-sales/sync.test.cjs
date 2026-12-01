@@ -10,7 +10,7 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function setup({ grant, fetchPage, shows, existing = [{ show_id: 1, external_event_id: 'event-1' }], confirmed = [{ show_id: 1, event_id: 'event-1', event_name: 'Big Show', event_start_local: '2026-12-01T20:00:00', show_date: '2026-12-01', show_time: '20:00:00', show_type_name: 'Big Show' }], writeError = null } = {}) {
+function setup({ grant, fetchPage, shows, blocks = [], existing = [{ show_id: 1, external_event_id: 'event-1' }], confirmed = [{ show_id: 1, event_id: 'event-1', event_name: 'Big Show', event_start_local: '2026-12-01T20:00:00', show_date: '2026-12-01', show_time: '20:00:00', show_type_name: 'Big Show', match_method: 'manual' }], writeError = null } = {}) {
   let handler;
   const writes = [];
   const environment = {
@@ -37,8 +37,8 @@ function setup({ grant, fetchPage, shows, existing = [{ show_id: 1, external_eve
         returns: async () => ({
           data: table === 'show_information'
             ? (shows || [{ show_id: 1, show_date: '2026-12-01', show_time: '20:00:00', show_types: { show_type_name: 'Big Show' } }])
-            : table === 'eventbrite_confirmed_links' ? confirmed : existing,
-          count: table === 'show_information' ? (shows || [1]).length : table === 'eventbrite_confirmed_links' ? confirmed.length : existing.length,
+            : table === 'eventbrite_confirmed_links' ? confirmed : table === 'eventbrite_auto_match_blocks' ? blocks : existing,
+          count: table === 'show_information' ? (shows || [1]).length : table === 'eventbrite_confirmed_links' ? confirmed.length : table === 'eventbrite_auto_match_blocks' ? blocks.length : existing.length,
           error: null,
         }),
         upsert: async (data) => { writes.push({ table, action: 'upsert', data }); return { error: writeError }; },
@@ -99,6 +99,66 @@ test('skips an unlinked event even when its date matches a show', async () => {
   assert.equal(response.status, 200);
   assert.equal((await response.json()).skippedEvents, 1);
   assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
+});
+
+test('automatically matches one existing show on date, time, and normalized name', async () => {
+  const event = { id: 'event-1', name: { text: '  BIG   SHOW ' }, start: { local: '2026-12-01T20:00:00' } };
+  const fetchPage = async (url) => new Response(JSON.stringify(url.includes('/organizations/')
+    ? { events: [event], pagination: { has_more_items: false } }
+    : url.includes('/orders/')
+      ? { orders: [{ costs: { gross: { major_value: '10.00' } } }], pagination: { has_more_items: false } }
+      : { attendees: [{}], pagination: { has_more_items: false } }));
+  for (const existing of [[], [{ show_id: 1, external_event_id: 'event-1' }]]) {
+    const { handler, writes } = setup({ grant: teamGrant, fetchPage, existing, confirmed: [] });
+    const response = await handler(request());
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).syncedShows, 1);
+    const sale = writes.find((item) => item.table === 'show_ticketing').data[0];
+    assert.equal(sale.automatic_match, true);
+    assert.equal(sale.expected_existing_event_id, existing.length ? 'event-1' : null);
+    assert.equal(sale.sold_count, 1);
+  }
+});
+
+test('leaves mismatches, ambiguous matches, conflicts, blocked links and excluded shows for review', async () => {
+  const event = { id: 'event-1', name: { text: 'Big Show' }, start: { local: '2026-12-01T20:00:00' } };
+  const show = { show_id: 1, show_date: '2026-12-01', show_time: '20:00:00', show_types: { show_type_name: 'Big Show' } };
+  const scenarios = [
+    { shows: [] },
+    { shows: [{ ...show, show_date: '2026-12-02' }] },
+    { shows: [{ ...show, show_time: '20:00:01' }] },
+    { shows: [{ ...show, show_time: null }] },
+    { shows: [{ ...show, show_types: { show_type_name: 'Different show' } }] },
+    { shows: [{ ...show, program_category: 'jtf_presents' }] },
+    { shows: [show, { ...show, show_id: 2 }] },
+    { shows: [show], events: [event, { ...event, id: 'event-2' }] },
+    { shows: [show], existing: [{ show_id: 1, external_event_id: 'other-event' }] },
+    { shows: [show], existing: [{ show_id: 2, external_event_id: 'event-1' }] },
+    { shows: [show], blocks: [{ show_id: 1 }] },
+  ];
+  for (const scenario of scenarios) {
+    const fetchPage = async (url) => {
+      assert.match(url, /organizations/);
+      return new Response(JSON.stringify({ events: scenario.events || [event], pagination: { has_more_items: false } }));
+    };
+    const { handler, writes } = setup({ grant: teamGrant, fetchPage, shows: scenario.shows,
+      existing: scenario.existing || [], blocks: scenario.blocks || [], confirmed: [] });
+    const response = await handler(request());
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).syncedShows, 0);
+    assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
+  }
+});
+
+test('does not save an automatic match if Eventbrite reports a refund', async () => {
+  const fetchPage = async (url) => new Response(JSON.stringify(url.includes('/organizations/')
+    ? { events: [{ id: 'event-1', name: { text: 'Big Show' }, start: { local: '2026-12-01T20:00:00' } }], pagination: { has_more_items: false } }
+    : url.includes('/orders/')
+      ? { orders: [], pagination: { has_more_items: false } }
+      : { attendees: [{ refunded: true }], pagination: { has_more_items: false } }));
+  const { handler, writes } = setup({ grant: teamGrant, fetchPage, existing: [], confirmed: [] });
+  assert.equal((await handler(request())).status, 500);
+  assert.equal(writes.length, 0);
 });
 
 test('collects all Eventbrite pages before writing totals', async () => {

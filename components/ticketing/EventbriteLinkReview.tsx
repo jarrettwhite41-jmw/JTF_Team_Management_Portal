@@ -64,8 +64,8 @@ export const EventbriteLinkReview: React.FC<{ onClose: () => void }> = ({ onClos
         <div>
           <h2 id="eventbrite-review-title" className="font-bold text-slate-900">Review Eventbrite links</h2>
           <p className="text-sm text-slate-600">
-            Same-date shows are ranked by matching time and name. These are suggestions, not automatic links;
-            compare each event and show before confirming. Names and times may differ; verify them carefully.
+            Sync automatically links unique matches on date, time, and name (ignoring capitalization and extra spaces).
+            Other same-date suggestions need review; compare each event and show before confirming.
             JTF Presents is excluded from theater sales. Only Team admins and managers can access this review.
             After confirming a link, use Sync Eventbrite to refresh its sales. Earlier figures remain visible as unverified until then.
           </p>
@@ -106,7 +106,9 @@ export const EventbriteLinkReview: React.FC<{ onClose: () => void }> = ({ onClos
               {event.linkedShows.length
                 ? <ul className="list-disc pl-5">{event.linkedShows.map((show) => (
                   <li key={show.showId}>
-                    {describeShow(show)} {show.confirmedEventId === event.eventId ? ' · Previously confirmed; recheck details' : ' · Not confirmed'}
+                    {describeShow(show)} {show.confirmedEventId === event.eventId
+                      ? show.matchMethod === 'automatic' ? ' · Automatically matched' : ' · Manually confirmed'
+                      : ' · Not confirmed'}
                     {show.confirmedEventId === event.eventId && (
                       <button type="button" disabled={saving} onClick={() => void removeConfirmation(show)}
                         className="ml-2 text-blue-700 underline disabled:opacity-50">Remove confirmation</button>
@@ -114,13 +116,14 @@ export const EventbriteLinkReview: React.FC<{ onClose: () => void }> = ({ onClos
                   </li>
                 ))}</ul>
                 : <p className="text-slate-600">No linked show.</p>}
-              <p className="mt-2 font-semibold text-slate-700">Shows on this date (not automatic matches)</p>
+              <p className="mt-2 font-semibold text-slate-700">Shows on this date</p>
               {event.dateCandidates.length
                 ? <ul className="list-disc pl-5">{event.dateCandidates.map((show) => (
                   <li key={show.showId}>
                     {describeShow(show)}
                     {' · '}{show.nameMatches === null ? 'Name unavailable' : show.nameMatches ? 'Name matches' : 'Name differs'}
                     {' · '}{show.timeMatches === null ? 'Time unavailable' : show.timeMatches ? 'Time matches' : 'Time differs'}
+                    {show.autoMatchBlocked ? ' · Automatic matching blocked until manually confirmed' : ''}
                     {show.confirmedEventId === event.eventId ? ' · Confirmed' : ''}
                     {!show.excluded && event.startsAt && (
                       <button type="button" disabled={saving} onClick={() => void confirmLink(event, show)}

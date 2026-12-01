@@ -22,7 +22,10 @@ type ConfirmedLink = {
   show_date: string;
   show_time: string | null;
   show_type_name: string;
+  match_method: 'manual' | 'automatic';
 };
+
+type AutoMatchBlock = { show_id: number };
 
 type EventbriteEvent = {
   id: string;
@@ -43,9 +46,11 @@ function compareName(left?: string | null, right?: string | null): boolean | nul
 }
 
 function compareTime(eventStart?: string | null, showTime?: string | null): boolean | null {
-  const eventTime = eventStart?.match(/^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2})/);
-  const time = showTime?.match(/^(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?$/);
-  return eventTime && time ? eventTime[1] === time[1] : null;
+  const eventTime = eventStart?.match(/^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})(?::(\d{2}(?:\.\d+)?))?$/);
+  const time = showTime?.match(/^(\d{2}):(\d{2})(?::(\d{2}(?:\.\d+)?))?$/);
+  if (!eventTime || !time) return null;
+  return eventTime[1] === time[1] && eventTime[2] === time[2] &&
+    Number(eventTime[3] ?? 0) === Number(time[3] ?? 0);
 }
 
 const corsHeaders = {
@@ -140,7 +145,7 @@ Deno.serve(async (req) => {
     if (mode === 'summary') {
       const { data: links, error, count } = await supabase
         .from('eventbrite_confirmed_links')
-        .select('show_id,event_id,show_date,show_time,show_type_name,last_synced_at', { count: 'exact' });
+        .select('show_id,event_id,show_date,show_time,show_type_name,last_synced_at,match_method', { count: 'exact' });
       if (error || count === null || !links || links.length !== count) {
         return json(500, { error: 'Unable to load confirmed Eventbrite links.' });
       }
@@ -188,11 +193,19 @@ Deno.serve(async (req) => {
     if (existingCount === null || !existing || existing.length !== existingCount) throw new Error('Unable to load all Eventbrite show links.');
     const { data: confirmed, error: confirmedError, count: confirmedCount } = await supabase
       .from('eventbrite_confirmed_links')
-      .select('show_id,event_id,event_name,event_start_local,show_date,show_time,show_type_name', { count: 'exact' })
+      .select('show_id,event_id,event_name,event_start_local,show_date,show_time,show_type_name,match_method', { count: 'exact' })
       .returns<ConfirmedLink[]>();
     if (confirmedError || confirmedCount === null || !confirmed || confirmed.length !== confirmedCount) {
       throw new Error('Unable to load all confirmed Eventbrite links.');
     }
+    const { data: blocks, error: blockError, count: blockCount } = await supabase
+      .from('eventbrite_auto_match_blocks')
+      .select('show_id', { count: 'exact' })
+      .returns<AutoMatchBlock[]>();
+    if (blockError || blockCount === null || !blocks || blocks.length !== blockCount) {
+      throw new Error('Unable to load Eventbrite automatic-match exclusions.');
+    }
+    const blockedShows = new Set(blocks.map((block) => block.show_id));
 
     const base = 'https://www.eventbriteapi.com/v3';
     const events = await fetchEventbritePages<EventbriteEvent>(
@@ -209,7 +222,7 @@ Deno.serve(async (req) => {
     }
     if (mode === 'review') {
       const showById = new Map(shows.map((show) => [show.show_id, show]));
-      const confirmedByShow = new Map(confirmed.map((link) => [link.show_id, link.event_id]));
+      const confirmedByShow = new Map(confirmed.map((link) => [link.show_id, link]));
       const existingByShow = new Map(existing.map((link) => [link.show_id, link.external_event_id]));
       const showInfo = (show: ShowRow) => ({
         showId: show.show_id,
@@ -218,7 +231,9 @@ Deno.serve(async (req) => {
         name: show.show_types?.show_type_name ?? 'Unknown show',
         venue: show.venue,
         existingEventId: existingByShow.get(show.show_id) ?? null,
-        confirmedEventId: confirmedByShow.get(show.show_id) ?? null,
+        confirmedEventId: confirmedByShow.get(show.show_id)?.event_id ?? null,
+        matchMethod: confirmedByShow.get(show.show_id)?.match_method ?? null,
+        autoMatchBlocked: blockedShows.has(show.show_id),
         excluded: show.program_category === 'jtf_presents' ||
           show.show_types?.show_type_name?.trim().toLowerCase() === 'jtf presents',
       });
@@ -295,20 +310,49 @@ Deno.serve(async (req) => {
       return json(200, { success: true });
     }
     const confirmedByEvent = new Map(confirmed.map((link) => [link.event_id, link]));
+    const confirmedShows = new Set(confirmed.map((link) => link.show_id));
+    const existingByShow = new Map(existing.map((row) => [row.show_id, row.external_event_id]));
     const missingConfirmedEvents = confirmed.filter((link) => !eventIds.has(link.event_id)).length;
     const availableShows = new Map(shows.map((show) => [show.show_id, show]));
+    const exactMatches = events.map((event) => ({
+      event,
+      shows: shows.filter((show) =>
+        show.program_category !== 'jtf_presents' &&
+        show.show_types?.show_type_name?.trim().toLowerCase() !== 'jtf presents' &&
+        !!event.start?.local && event.start.local.slice(0, 10) === show.show_date &&
+        compareTime(event.start.local, show.show_time) === true &&
+        compareName(event.name?.text, show.show_types?.show_type_name) === true),
+    }));
+    const exactMatchCounts = new Map<number, number>();
+    for (const match of exactMatches) {
+      for (const show of match.shows) {
+        exactMatchCounts.set(show.show_id, (exactMatchCounts.get(show.show_id) ?? 0) + 1);
+      }
+    }
     const candidates = events.map((event) => {
       const link = confirmedByEvent.get(event.id);
       const show = link ? availableShows.get(link.show_id) : undefined;
+      if (!link) {
+        const matches = exactMatches.find((match) => match.event.id === event.id)?.shows ?? [];
+        const matched = matches.length === 1 ? matches[0] : undefined;
+        const oldEvent = matched ? existingByShow.get(matched.show_id) ?? null : null;
+        if (matched && exactMatchCounts.get(matched.show_id) === 1 &&
+            !confirmedShows.has(matched.show_id) && !blockedShows.has(matched.show_id) &&
+            (oldEvent === null || oldEvent === event.id) &&
+            !existing.some((row) => row.show_id !== matched.show_id && row.external_event_id === event.id)) {
+          return { event, show: matched, automaticMatch: true, expectedExistingEventId: oldEvent };
+        }
+        return { event, show: null, automaticMatch: false, expectedExistingEventId: null };
+      }
       if (!show || show.program_category === 'jtf_presents' ||
           show.show_types?.show_type_name?.trim().toLowerCase() === 'jtf presents' ||
           !link || event.name?.text !== link.event_name || event.start?.local !== link.event_start_local ||
           show.show_date !== link.show_date || show.show_time !== link.show_time ||
           show.show_types?.show_type_name !== link.show_type_name ||
           !event.start?.local || event.start.local.slice(0, 10) !== show.show_date) {
-        return { event, show: null };
+        return { event, show: null, automaticMatch: false, expectedExistingEventId: null };
       }
-      return { event, show };
+      return { event, show, automaticMatch: false, expectedExistingEventId: null };
     });
     const matchCounts = new Map<number, number>();
     for (const { show } of candidates) {
@@ -317,7 +361,7 @@ Deno.serve(async (req) => {
     const updates = [];
     let skippedEvents = 0;
 
-    for (const { event, show } of candidates) {
+    for (const { event, show, automaticMatch, expectedExistingEventId } of candidates) {
       if (!show || matchCounts.get(show.show_id) !== 1) {
         skippedEvents++;
         continue;
@@ -344,6 +388,8 @@ Deno.serve(async (req) => {
         sold_count: attendees.length,
         gross_revenue: Math.round(gross * 100) / 100,
         ticket_status: event.status === 'completed' ? 'closed' : 'open',
+        automatic_match: automaticMatch === true,
+        expected_existing_event_id: expectedExistingEventId ?? null,
       });
     }
 

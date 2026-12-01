@@ -140,7 +140,7 @@ The app includes mock data for local development. You can:
 
 ## Ticketing synchronization
 
-- Eventbrite events sync only to existing shows with links confirmed by a Team admin or manager. Review same-date suggestions by name and local time; matches are not automatic.
+- Eventbrite events sync only to existing theater shows. A unique match on date, local time, and name (ignoring capitalization and extra whitespace) links automatically during sync; ambiguous, conflicting, or explicitly removed links require a Team admin or manager to review. JTF Presents remains excluded.
 - Previously recorded Eventbrite figures remain visible as unverified until the link is confirmed and synced, but are excluded from aggregate totals and availability. Sync warnings identify skipped or missing events.
 - Cancelled or refunded Eventbrite attendees stop the sync for review instead of replacing totals. Ambiguous Square sales require manual assignment; Square refunds also stop sync for review.
 - TicketWeb synchronization is not implemented. Deploy the matching database migrations and Edge Functions together, and validate provider credentials and workflows in a nonproduction environment first.
