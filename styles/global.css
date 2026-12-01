@@ -129,6 +129,12 @@ input, select, textarea { outline: none; }
 .page-enter { animation: fadeIn 0.18s ease-out both; }
 .modal-panel { animation: modalIn 0.18s ease-out both; }
 
+.portal-modal-panel {
+  max-height: 90vh;
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+
 /* ---------- Loading spinner ---------- */
 .loading-spinner {
   display: inline-block;

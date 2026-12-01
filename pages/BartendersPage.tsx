@@ -393,7 +393,7 @@ export const BartendersPage: React.FC = () => {
       {/* ── Remove Confirmation Modal ────────────────────────────────── */}
       {removeTarget && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50" onClick={() => setRemoveTarget(null)}>
-          <div className="bg-white rounded-lg p-6 max-w-md w-full mx-4" onClick={e => e.stopPropagation()}>
+          <div className="portal-modal-panel bg-white rounded-lg p-6 max-w-md w-full mx-4" onClick={e => e.stopPropagation()}>
             <h2 className="text-lg font-semibold text-gray-900 mb-2">Remove Bartender</h2>
             <p className="text-gray-600 mb-6">
               Are you sure you want to remove{' '}

@@ -1445,7 +1445,7 @@ export const SeasonPlanner: React.FC = () => {
       {/* NEW SEASON MODAL */}
       {isNewSeasonModalOpen && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
+          <div className="portal-modal-panel bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
             <div className="flex items-center justify-between border-b pb-3">
               <h3 className="font-bold text-lg text-gray-900">Create New Planning Season</h3>
               <button

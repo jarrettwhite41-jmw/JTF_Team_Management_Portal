@@ -496,7 +496,7 @@ const App: React.FC = () => {
       />
       <div
         className={`fixed inset-x-0 bottom-16 z-50 max-h-[65vh] overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-4 shadow-2xl transition-transform duration-300 md:hidden ${
-          isMobileSectionsOpen ? 'translate-y-0' : 'translate-y-full'
+          isMobileSectionsOpen ? 'translate-y-0' : 'translate-y-full invisible pointer-events-none'
         }`}
       >
         <div className="mb-3 flex items-center justify-between">
@@ -562,7 +562,7 @@ const App: React.FC = () => {
       {/* Mobile actions sheet (replaces sidebar usage on phone) */}
       <div
         className={`fixed inset-x-0 bottom-16 z-50 max-h-[55vh] overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-4 shadow-2xl transition-transform duration-300 md:hidden ${
-          isMobileActionsOpen ? 'translate-y-0' : 'translate-y-full'
+          isMobileActionsOpen ? 'translate-y-0' : 'translate-y-full invisible pointer-events-none'
         }`}
       >
         <div className="mb-3 flex items-center justify-between">
@@ -612,7 +612,7 @@ const App: React.FC = () => {
       </div>
 
       {/* Mobile bottom navigation */}
-      <nav className="fixed bottom-0 left-0 right-0 z-50 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden">
+      <nav className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden">
         <div className="mx-auto grid h-16 max-w-2xl grid-cols-4 px-2">
           <button
             onClick={() => handleMobileNavigate('dashboard')}

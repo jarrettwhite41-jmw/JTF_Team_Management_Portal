@@ -1355,7 +1355,7 @@ export const TicketingManagement: React.FC = () => {
       {/* MODAL: MANAGE CAPACITY & AVAILABILITY */}
       {editingShow && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-5">
+          <div className="portal-modal-panel bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-5">
             <div className="flex items-start justify-between border-b border-slate-100 pb-3">
               <div>
                 <h3 className="font-bold text-slate-900 text-lg">Manage Ticket Availability</h3>
@@ -1467,7 +1467,7 @@ export const TicketingManagement: React.FC = () => {
       {/* MODAL: DOOR & WALK-UP RECONCILIATION */}
       {reconcileShow && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl space-y-5">
+          <div className="portal-modal-panel bg-white rounded-2xl max-w-md w-full p-6 shadow-xl space-y-5">
             <div className="flex items-start justify-between border-b border-slate-100 pb-3">
               <div>
                 <h3 className="font-bold text-slate-900 text-lg">Box Office Door Reconcile</h3>

@@ -474,7 +474,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({ studentId, onBac
       {/* Enroll in Class Modal */}
       {isEnrollModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl shadow-xl border border-gray-100 max-w-md w-full p-6 animate-in fade-in duration-200">
+          <div className="portal-modal-panel bg-white rounded-2xl shadow-xl border border-gray-100 max-w-md w-full p-6 animate-in fade-in duration-200">
             <div className="flex items-center justify-between pb-3 border-b border-gray-100">
               <h3 className="text-lg font-bold text-gray-900">Enroll Student in Class</h3>
               <button
