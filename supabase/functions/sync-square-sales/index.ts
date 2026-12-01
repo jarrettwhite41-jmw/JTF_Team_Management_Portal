@@ -280,6 +280,7 @@ Deno.serve(async (req) => {
       throw new Error('Square returned orders with missing or duplicate IDs.');
     }
     const managedOrderIds = new Set(managed.map((item) => item.order_id));
+    const managedDateByOrderId = new Map(managed.map((item) => [item.order_id, item.sale_date]));
     const ordersById = new Map(orders.filter((order): order is SquareOrder & { id: string } => !!order.id)
       .map((order) => [order.id, order]));
     const isTheaterOrder = (order: SquareOrder) => {
@@ -296,6 +297,7 @@ Deno.serve(async (req) => {
       order.line_items.length > 0 && order.line_items.every((item) =>
         item.name?.trim().toLowerCase() === 'jtf presents')
     ).map((order) => order.id));
+    const refundReviewDates = new Set<string>();
     const refundCursors = new Set<string>();
     let refundCursor: string | undefined;
     do {
@@ -326,6 +328,13 @@ Deno.serve(async (req) => {
               (!matchingOrder || !isTheaterOrder(matchingOrder))) {
             continue;
           }
+          const refundDate = matchingOrder?.created_at
+            ? localDate(new Date(matchingOrder.created_at))
+            : managedDateByOrderId.get(refund.order_id);
+          if (refundDate) {
+            refundReviewDates.add(refundDate);
+            continue;
+          }
         }
         throw new Error('Square returned a refund needing review. Sales were not synced.');
       }
@@ -341,12 +350,16 @@ Deno.serve(async (req) => {
     let skippedOrders = 0;
     let unclassifiedItems = 0;
     const potItems: PotItem[] = [];
-    const potDates = new Set([...managedDates].filter((date) => date > completeAfter));
+    const potDates = new Set([...managedDates].filter((date) => date > completeAfter && !refundReviewDates.has(date)));
 
     orders.forEach((o) => {
       if ((o.refunds && (!Array.isArray(o.refunds) || o.refunds.length > 0)) ||
           (o.returns && (!Array.isArray(o.returns) || o.returns.length > 0))) {
         if (o.id && !excludedOrderIds.has(o.id) && (managedOrderIds.has(o.id) || isTheaterOrder(o))) {
+          if (o.created_at) {
+            refundReviewDates.add(localDate(new Date(o.created_at)));
+            return;
+          }
           throw new Error('Square returned a refund or return. Sales need review before syncing.');
         }
       }
@@ -357,6 +370,10 @@ Deno.serve(async (req) => {
       if (!admissionItems.length) return;
       if (!o.created_at) throw new Error('Square returned an admission order without a purchase date.');
       const orderDateStr = localDate(new Date(o.created_at));
+      if (refundReviewDates.has(orderDateStr)) {
+        skippedOrders++;
+        return;
+      }
       if (orderDateStr <= completeAfter) {
         skippedOrders++;
         return;
@@ -402,25 +419,33 @@ Deno.serve(async (req) => {
       });
     });
 
+    // 5. Upsert into show_ticketing
+    const now = new Date().toISOString();
+    const updates = Object.entries(showSalesMap)
+      .filter(([showIdStr]) => {
+        const show = eligibleShows.find((s) => s.show_id === parseInt(showIdStr, 10));
+        return !show || !refundReviewDates.has(show.show_date);
+      })
+      .map(([showIdStr, agg]) => ({
+        show_id: parseInt(showIdStr, 10),
+        platform: 'square',
+        door_walkup_count: agg.tickets,
+        door_walkup_revenue: Math.round(agg.revenue * 100) / 100,
+        sold_count: agg.tickets,
+        gross_revenue: Math.round(agg.revenue * 100) / 100,
+        ticket_status: 'open',
+        updated_at: now,
+      }));
+    const filteredPotItems = potItems.filter((item) => !refundReviewDates.has(item.sale_date));
+    if (updates.length === 0 && filteredPotItems.length === 0 && refundReviewDates.size > 0) {
+      throw new Error('Square returned a refund or return (refund needing review). Sales were not synced.');
+    }
     if (potDates.size) {
       const { error } = await supabase.rpc('ingest_square_unassigned_items', {
-        p_user_id: user.id, p_dates: [...potDates], p_items: potItems,
+        p_user_id: user.id, p_dates: [...potDates], p_items: filteredPotItems,
       });
       if (error) throw new Error('Unable to update unassigned Square sales. A previously recorded item may have changed or disappeared; review is required.');
     }
-
-    // 5. Upsert into show_ticketing
-    const now = new Date().toISOString();
-    const updates = Object.entries(showSalesMap).map(([showIdStr, agg]) => ({
-      show_id: parseInt(showIdStr, 10),
-      platform: 'square',
-      door_walkup_count: agg.tickets,
-      door_walkup_revenue: Math.round(agg.revenue * 100) / 100,
-      sold_count: agg.tickets,
-      gross_revenue: Math.round(agg.revenue * 100) / 100,
-      ticket_status: 'open',
-      updated_at: now,
-    }));
     if (updates.length) {
       const { error: upsertErr } = await supabase.from('show_ticketing').upsert(
         updates, { onConflict: 'show_id,platform' }
@@ -435,11 +460,15 @@ Deno.serve(async (req) => {
       .eq('platform', 'square');
     if (statusErr) throw new Error('Square data synced, but the integration status could not be updated.');
 
+    const refundNote = refundReviewDates.size
+      ? ` ${refundReviewDates.size} date(s) had refunds or returns and were skipped for review (${[...refundReviewDates].sort().join(', ')}).`
+      : '';
     return json(200, {
       success: true,
       syncedShows: updates.length,
       matchedShows: Object.keys(showSalesMap).length,
-      message: `Square sync updated ${updates.length} shows; ${potItems.length} ticket items were sent to the unassigned sales pot and ${skippedOrders} orders were not assigned automatically. ${unclassifiedItems} other or unrecognized line items were not included; verify ticket item names if sales are missing.`,
+      refundReviewCount: refundReviewDates.size,
+      message: `Square sync updated ${updates.length} shows; ${filteredPotItems.length} ticket items were sent to the unassigned sales pot and ${skippedOrders} orders were not assigned automatically. ${unclassifiedItems} other or unrecognized line items were not included; verify ticket item names if sales are missing.${refundNote}`,
     });
   } catch (err: any) {
     return json(500, { error: err.message || 'Unknown server error during Square sync' });
