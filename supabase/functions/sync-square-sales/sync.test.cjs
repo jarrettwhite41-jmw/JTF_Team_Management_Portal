@@ -138,8 +138,20 @@ test('does not attribute Square sales to a JTF Presents show', async () => {
   const { handler, writes } = setup(async () => new Response(JSON.stringify({ orders: [order(1000)] })), null, shows);
   const response = await handler(request());
   assert.equal(response.status, 200);
-  assert.match((await response.json()).message, /1 ticket items were sent to the unassigned sales pot/);
+  assert.equal((await response.json()).syncedShows, 0);
   assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
+  assert.equal(writes.some((item) => item.table === 'ingest_square_unassigned_items'), false);
+});
+
+test('ignores Square orders on dates without an eligible portal show', async () => {
+  const shows = [{ show_id: 1, show_date: '2026-12-02', show_time: '20:00:00', show_types: { show_type_name: 'Big Show' } }];
+  const { handler, writes } = setup(async () => new Response(JSON.stringify({ orders: [order(1000)] })), null, shows);
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.syncedShows, 0);
+  assert.equal(writes.some((item) => item.table === 'show_ticketing'), false);
+  assert.equal(writes.some((item) => item.table === 'ingest_square_unassigned_items'), false);
 });
 
 test('does not write sales when a Square order contains a refund or return', async () => {

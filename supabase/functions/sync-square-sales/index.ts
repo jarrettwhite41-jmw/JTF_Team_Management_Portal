@@ -168,10 +168,10 @@ Deno.serve(async (req) => {
       return json(400, { error: 'Square API access token or Location ID is missing.' });
     }
 
-    // 2. Fetch scheduled shows from Supabase to match by date
+    // 2. Fetch scheduled shows from Supabase first (excluding JTF Presents)
     const { data: shows, error: showsErr, count: showCount } = await supabase
       .from('show_information')
-      .select('show_id, show_date, program_category, show_types(show_type_name)', { count: 'exact' })
+      .select('show_id, show_date, show_time, program_category, show_types(show_type_name)', { count: 'exact' })
       .order('show_date', { ascending: false })
       .returns<ShowRow[]>();
 
@@ -180,6 +180,16 @@ Deno.serve(async (req) => {
     }
     if (showCount === null || !shows || shows.length !== showCount) {
       return json(500, { error: 'Unable to load the complete show list for Square sync.' });
+    }
+    const eligibleShows = shows.filter((show) =>
+      show.program_category !== 'jtf_presents' &&
+      show.show_types?.show_type_name?.trim().toLowerCase() !== 'jtf presents'
+    );
+    const eligibleShowsByDate = new Map<string, ShowRow[]>();
+    for (const show of eligibleShows) {
+      const list = eligibleShowsByDate.get(show.show_date) ?? [];
+      list.push(show);
+      eligibleShowsByDate.set(show.show_date, list);
     }
     const { data: managed, error: managedError, count: managedCount } = await supabase
       .from('square_unassigned_items')
@@ -197,10 +207,24 @@ Deno.serve(async (req) => {
       timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
     }).format(date);
     const completeAfter = localDate(startSearchDate);
-    const relevantDates = [...shows.map((show) => show.show_date), ...managed.map((item) => item.sale_date)];
+    const relevantDates = [...eligibleShows.map((show) => show.show_date), ...managed.map((item) => item.sale_date)];
     if (relevantDates.some((date) => typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
         Number.isNaN(Date.parse(`${date}T00:00:00Z`)))) {
       throw new Error('A show or recorded Square sale has an invalid date. Refund history cannot be checked safely.');
+    }
+    if (eligibleShows.length === 0 && managed.length === 0) {
+      const now = new Date().toISOString();
+      const { error: statusErr } = await supabase
+        .from('ticketing_integrations')
+        .update({ last_synced_at: now, sync_status: 'success', sync_error: null })
+        .eq('platform', 'square');
+      if (statusErr) throw new Error('Square data synced, but the integration status could not be updated.');
+      return json(200, {
+        success: true,
+        syncedShows: 0,
+        matchedShows: 0,
+        message: 'Square sync checked 0 eligible portal shows; 0 updated.',
+      });
     }
     const earliestRelevantDate = relevantDates.sort()[0];
     const refundSearchStart = earliestRelevantDate && earliestRelevantDate < completeAfter
@@ -319,9 +343,11 @@ Deno.serve(async (req) => {
         return;
       }
 
-      const candidateShows = shows.filter((show) => show.show_date === orderDateStr &&
-        show.program_category !== 'jtf_presents' &&
-        show.show_types?.show_type_name?.trim().toLowerCase() !== 'jtf presents');
+      const candidateShows = eligibleShowsByDate.get(orderDateStr) ?? [];
+      if (candidateShows.length === 0 && !managedDates.has(orderDateStr)) {
+        skippedOrders++;
+        return;
+      }
       if (candidateShows.length !== 1 || managedDates.has(orderDateStr)) {
         skippedOrders++;
         potDates.add(orderDateStr);
