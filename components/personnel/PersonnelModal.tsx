@@ -245,7 +245,13 @@ export const PersonnelModal: React.FC<PersonnelModalProps> = ({
                   />
                 ) : (
                   <p className="py-2 text-gray-900">
-                    {formData.Birthday ? new Date(formData.Birthday).toLocaleDateString() : ''}
+                    {formData.Birthday
+                      ? new Date(
+                          typeof formData.Birthday === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(formData.Birthday)
+                            ? `${formData.Birthday}T00:00:00`
+                            : formData.Birthday
+                        ).toLocaleDateString()
+                      : ''}
                   </p>
                 )}
               </div>
