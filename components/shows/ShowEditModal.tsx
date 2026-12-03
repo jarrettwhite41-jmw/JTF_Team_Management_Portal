@@ -6,6 +6,7 @@ import { ProgramCategory, ShowInformation, ShowWithDetails } from '../../types';
 interface ShowEditModalProps {
   isOpen: boolean;
   show?: ShowWithDetails | null;
+  defaultCategory?: ProgramCategory;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -38,6 +39,7 @@ const emptyForm = {
   ProgramCategory: 'standard' as ProgramCategory,
   AttendanceEstimate: '',
   Notes: '',
+  ClassOfferingID: '',
 };
 
 const toDateInputValue = (value: Date | string | undefined) => {
@@ -51,11 +53,12 @@ const toDateInputValue = (value: Date | string | undefined) => {
   return `${year}-${month}-${day}`;
 };
 
-export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, onClose, onSaved }) => {
+export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, defaultCategory = 'standard', onClose, onSaved }) => {
   const [form, setForm] = useState(emptyForm);
   const [showTypes, setShowTypes] = useState<ShowTypeOption[]>([]);
   const [directors, setDirectors] = useState<DirectorOption[]>([]);
   const [rooms, setRooms] = useState<RoomOption[]>([]);
+  const [classOfferings, setClassOfferings] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -64,7 +67,9 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, onCl
   const inferCategoryFromTypeId = (showTypeId: string): ProgramCategory => {
     const selectedType = showTypes.find(type => String(type.ShowTypeID) === String(showTypeId));
     const typeName = String(selectedType?.ShowTypeName || '').trim().toLowerCase();
-    return typeName === 'jtf presents' ? 'jtf_presents' : 'standard';
+    if (typeName === 'jtf presents') return 'jtf_presents';
+    if (typeName.includes('student') || typeName.includes('showcase')) return 'student_show';
+    return 'standard';
   };
 
   const toErrorText = (error: unknown): string => {
@@ -85,10 +90,11 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, onCl
     const loadOptions = async () => {
       setIsLoading(true);
       try {
-        const [showTypesResponse, directorsResponse, roomsResponse] = await Promise.all([
+        const [showTypesResponse, directorsResponse, roomsResponse, classesResponse] = await Promise.all([
           gasService.getAllShowTypes(),
           gasService.getAllDirectors(),
           gasService.getAllRooms(),
+          gasService.getAllClassOfferings(),
         ]);
 
         if (showTypesResponse.success) {
@@ -107,6 +113,10 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, onCl
           setRooms(roomsResponse.data || []);
         } else {
           setMessage({ type: 'error', text: toErrorText(roomsResponse.error) || 'Failed to load venues' });
+        }
+
+        if (classesResponse.success) {
+          setClassOfferings(classesResponse.data || []);
         }
       } finally {
         setIsLoading(false);
@@ -127,14 +137,22 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, onCl
         DirectorID: String(show.DirectorID || ''),
         Venue: show.Venue || '',
         Status: show.Status || 'Scheduled',
-        ProgramCategory: show.ProgramCategory === 'jtf_presents' ? 'jtf_presents' : 'standard',
+        ProgramCategory: show.ProgramCategory === 'jtf_presents'
+          ? 'jtf_presents'
+          : show.ProgramCategory === 'student_show'
+          ? 'student_show'
+          : 'standard',
         AttendanceEstimate: show.AttendanceEstimate == null ? '' : String(show.AttendanceEstimate),
         Notes: show.Notes || '',
+        ClassOfferingID: show.ClassOfferingID ? String(show.ClassOfferingID) : '',
       });
     } else {
-      setForm(emptyForm);
+      setForm({
+        ...emptyForm,
+        ProgramCategory: defaultCategory,
+      });
     }
-  }, [isOpen, show]);
+  }, [isOpen, show, defaultCategory]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
@@ -156,6 +174,17 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, onCl
 
     if (name === 'Notes') {
       setForm(prev => ({ ...prev, Notes: value }));
+      return;
+    }
+
+    if (name === 'ClassOfferingID') {
+      const selectedClass = classOfferings.find(c => String(c.OfferingID) === String(value));
+      setForm(prev => ({
+        ...prev,
+        ClassOfferingID: value,
+        ShowDate: !prev.ShowDate && selectedClass?.EndDate ? String(selectedClass.EndDate).slice(0, 10) : prev.ShowDate,
+        Venue: !prev.Venue && selectedClass?.Location ? String(selectedClass.Location) : prev.Venue,
+      }));
       return;
     }
 
@@ -181,6 +210,9 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, onCl
           ? Number(form.AttendanceEstimate)
           : null,
         Notes: form.ProgramCategory === 'jtf_presents' ? form.Notes.trim() : null,
+        ClassOfferingID: form.ProgramCategory === 'student_show' && form.ClassOfferingID
+          ? Number(form.ClassOfferingID)
+          : null,
       };
 
       const response = show
@@ -294,8 +326,9 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, onCl
                     onChange={handleChange}
                     className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-primary-500 focus:ring-2 focus:ring-primary-500"
                   >
-                    <option value="standard">Standard</option>
+                    <option value="standard">Regular Show</option>
                     <option value="jtf_presents">JTF Presents</option>
+                    <option value="student_show">Student Show (Class Showcase)</option>
                   </select>
                 </div>
               </div>
@@ -349,6 +382,30 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, onCl
                   )}
                 </select>
               </div>
+
+              {form.ProgramCategory === 'student_show' && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-4 space-y-2">
+                  <label className="block text-sm font-medium text-gray-800">Linked Class Offering</label>
+                  <select
+                    name="ClassOfferingID"
+                    value={form.ClassOfferingID}
+                    onChange={handleChange}
+                    className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 focus:border-primary-500 focus:ring-2 focus:ring-primary-500"
+                  >
+                    <option value="">Select a class offering (optional)</option>
+                    {classOfferings.map((cls) => (
+                      <option key={cls.OfferingID} value={cls.OfferingID}>
+                        {cls.LevelName || `Class #${cls.OfferingID}`}
+                        {cls.TeacherName ? ` · ${cls.TeacherName}` : ''}
+                        {cls.EndDate ? ` (Ends ${String(cls.EndDate).slice(0, 10)})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-xs text-emerald-800">
+                    Linking a class offering pre-fills the end date and lets instructors/team load enrolled students onto the showcase roster. Company cast signups stay off; crew (House/Tech) remains open.
+                  </p>
+                </div>
+              )}
 
               {form.ProgramCategory === 'jtf_presents' && (
                 <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-4 space-y-4">

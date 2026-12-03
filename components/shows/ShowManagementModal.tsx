@@ -116,12 +116,15 @@ export const ShowManagementModal: React.FC<ShowManagementModalProps> = ({ isOpen
   const loadData = async () => {
     setIsLoading(true);
     try {
-      const [castResponse, performancesResponse, crewResponse, dutyTypesResponse, bartendersResponse] = await Promise.all([
+      const [castResponse, performancesResponse, crewResponse, dutyTypesResponse, bartendersResponse, enrolledStudentsResponse] = await Promise.all([
         gasService.getAllCastMembers(),
         gasService.getShowPerformances(show.ShowID),
         gasService.getShowCrew(show.ShowID),
         gasService.getAllCrewDutyTypes(),
         gasService.getBartendersWithDetails(),
+        show.ProgramCategory === 'student_show' && show.ClassOfferingID
+          ? supabaseService.getEnrolledStudents(show.ClassOfferingID)
+          : Promise.resolve({ success: true, data: [] as any[] }),
       ]);
 
       const [gamesResponse, showGamesResponse] = isCompletedShow
@@ -138,13 +141,40 @@ export const ShowManagementModal: React.FC<ShowManagementModalProps> = ({ isOpen
       const bartenderRows = Array.isArray(bartendersResponse.data) ? bartendersResponse.data : (bartendersResponse.data as any)?.data || [];
 
       if (castResponse.success) {
-        const mappedCast: CastOption[] = castRows.map((member: any) => ({
-          CastMemberID: member.CastMemberID,
-          PersonnelID: member.PersonnelID,
-          FullName: member.FullName || `${member.FirstName || ''} ${member.LastName || ''}`.trim(),
-          PrimaryEmail: member.PrimaryEmail || '',
-        }));
+        const enrolledRows = enrolledStudentsResponse.success && Array.isArray(enrolledStudentsResponse.data)
+          ? enrolledStudentsResponse.data
+          : [];
+        const enrolledIds = new Set<number>(
+          enrolledRows.map((student: any) => Number(student.PersonnelID)).filter((id: number) => Number.isFinite(id) && id > 0)
+        );
+        const mappedCast: CastOption[] = (show.ProgramCategory === 'student_show' && enrolledRows.length > 0)
+          ? enrolledRows.map((student: any) => ({
+              CastMemberID: student.PersonnelID,
+              PersonnelID: student.PersonnelID,
+              FullName: student.FullName || `${student.FirstName || ''} ${student.LastName || ''}`.trim() || `Student #${student.PersonnelID}`,
+              PrimaryEmail: student.PrimaryEmail || '',
+            }))
+          : castRows.map((member: any) => ({
+              CastMemberID: member.CastMemberID,
+              PersonnelID: member.PersonnelID,
+              FullName: member.FullName || `${member.FirstName || ''} ${member.LastName || ''}`.trim(),
+              PrimaryEmail: member.PrimaryEmail || '',
+            }));
         const existingPids = new Set(mappedCast.map((m) => Number(m.PersonnelID)));
+        if (show.ProgramCategory === 'student_show' && enrolledIds.size > 0) {
+          castRows.forEach((member: any) => {
+            const pid = Number(member.PersonnelID);
+            if (pid && !existingPids.has(pid) && enrolledIds.has(pid)) {
+              existingPids.add(pid);
+              mappedCast.push({
+                CastMemberID: member.CastMemberID,
+                PersonnelID: pid,
+                FullName: member.FullName || `${member.FirstName || ''} ${member.LastName || ''}`.trim(),
+                PrimaryEmail: member.PrimaryEmail || '',
+              });
+            }
+          });
+        }
         (performanceRows || []).forEach((perf: any) => {
           const pid = Number(perf.PersonnelID);
           if (pid && !existingPids.has(pid)) {
@@ -787,8 +817,11 @@ export const ShowManagementModal: React.FC<ShowManagementModalProps> = ({ isOpen
               <div className="rounded-lg border border-gray-200 p-4"><div className="font-medium text-gray-500">Show Time</div><div className="text-gray-900">{show.ShowTime}</div></div>
               <div className="rounded-lg border border-gray-200 p-4"><div className="font-medium text-gray-500">Status</div><div className="text-gray-900">{show.Status}</div></div>
               <div className="rounded-lg border border-gray-200 p-4"><div className="font-medium text-gray-500">Venue</div><div className="text-gray-900">{show.Venue}</div></div>
-              <div className="rounded-lg border border-gray-200 p-4"><div className="font-medium text-gray-500">Program Category</div><div className="text-gray-900">{show.ProgramCategory === 'jtf_presents' ? 'JTF Presents' : 'Standard'}</div></div>
+              <div className="rounded-lg border border-gray-200 p-4"><div className="font-medium text-gray-500">Program Category</div><div className="text-gray-900">{show.ProgramCategory === 'jtf_presents' ? 'JTF Presents' : show.ProgramCategory === 'student_show' ? 'Student Show' : 'Regular Show'}</div></div>
               <div className="rounded-lg border border-gray-200 p-4"><div className="font-medium text-gray-500">Workflow Profile</div><div className="text-gray-900">{show.WorkflowProfile === 'jtf_presents' ? 'JTF Presents' : 'Default'}</div></div>
+              {show.ProgramCategory === 'student_show' && show.ClassOfferingName && (
+                <div className="rounded-lg border border-emerald-100 bg-emerald-50 p-4 sm:col-span-2"><div className="font-medium text-gray-500">Linked Class Offering</div><div className="text-gray-900">🎓 {show.ClassOfferingName}</div></div>
+              )}
               {show.ProgramCategory === 'jtf_presents' && (
                 <>
                   <div className="rounded-lg border border-indigo-100 bg-indigo-50 p-4"><div className="font-medium text-gray-500">Attendance Estimate</div><div className="text-gray-900">{show.AttendanceEstimate ?? 'Not set'}</div></div>

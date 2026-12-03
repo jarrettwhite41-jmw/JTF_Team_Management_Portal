@@ -26,7 +26,7 @@ export const Shows: React.FC<ShowsProps> = ({
   const [shows, setShows] = useState<ShowWithDetails[]>([]);
   const [filteredShows, setFilteredShows] = useState<ShowWithDetails[]>([]);
   const [filter, setFilter] = useState<FilterType>('all');
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilterType>('all');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilterType>('standard');
   const [directorFilter, setDirectorFilter] = useState<string>(initialDirectorFilter || 'all');
   const [castMemberFilter, setCastMemberFilter] = useState<string>(initialCastMemberFilter || 'all');
   const [isLoading, setIsLoading] = useState(true);
@@ -99,10 +99,16 @@ export const Shows: React.FC<ShowsProps> = ({
     if (show.ProgramCategory === 'jtf_presents') {
       return 'jtf_presents';
     }
+    if (show.ProgramCategory === 'student_show') {
+      return 'student_show';
+    }
 
     const typeName = String(show.ShowTypeName || '').trim().toLowerCase();
     if (typeName === 'jtf presents') {
       return 'jtf_presents';
+    }
+    if (typeName.includes('student') || typeName.includes('showcase')) {
+      return 'student_show';
     }
 
     return 'standard';
@@ -388,6 +394,7 @@ export const Shows: React.FC<ShowsProps> = ({
 
   const visibleLimit = visibleShowCount === 'all' ? Number.MAX_SAFE_INTEGER : visibleShowCount;
   const filteredJtfShows = sortByMostRecent(filteredShows.filter(show => getProgramCategory(show) === 'jtf_presents')).slice(0, showPastShows ? Number.MAX_SAFE_INTEGER : visibleLimit);
+  const filteredStudentShows = sortByMostRecent(filteredShows.filter(show => getProgramCategory(show) === 'student_show')).slice(0, showPastShows ? Number.MAX_SAFE_INTEGER : visibleLimit);
   const filteredStandardShows = sortByMostRecent(filteredShows.filter(show => getProgramCategory(show) === 'standard')).slice(0, showPastShows ? Number.MAX_SAFE_INTEGER : visibleLimit);
 
   const handleManageCast = (show: ShowWithDetails) => {
@@ -446,6 +453,83 @@ export const Shows: React.FC<ShowsProps> = ({
         </div>
       )}
 
+      {/* Program Section Switcher */}
+      <div className="mb-6 bg-white rounded-xl border border-slate-200 p-1.5 shadow-sm inline-flex flex-wrap gap-1.5">
+        <button
+          type="button"
+          onClick={() => setCategoryFilter('standard')}
+          className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors flex items-center gap-2 ${
+            categoryFilter === 'standard'
+              ? 'bg-primary-600 text-white shadow-sm'
+              : 'text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          <span>🎬</span>
+          <span>Regular Shows ({getCategoryFilterCount('standard')})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setCategoryFilter('jtf_presents')}
+          className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors flex items-center gap-2 ${
+            categoryFilter === 'jtf_presents'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          <span>✨</span>
+          <span>JTF Presents ({getCategoryFilterCount('jtf_presents')})</span>
+          {jtfRequests.length > 0 && (
+            <span className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold ${
+              categoryFilter === 'jtf_presents' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
+            }`}>
+              {jtfRequests.length} pending
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setCategoryFilter('student_show')}
+          className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors flex items-center gap-2 ${
+            categoryFilter === 'student_show'
+              ? 'bg-emerald-600 text-white shadow-sm'
+              : 'text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          <span>🎓</span>
+          <span>Student Shows ({getCategoryFilterCount('student_show')})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setCategoryFilter('all')}
+          className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+            categoryFilter === 'all'
+              ? 'bg-slate-800 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          All ({getCategoryFilterCount('all')})
+        </button>
+      </div>
+
+      {categoryFilter === 'student_show' && (
+        <div className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-emerald-950">🎓 Student Showcases</h2>
+            <p className="text-sm text-emerald-800">
+              Linked to class offerings so instructors can roster enrolled students and crew (House &amp; Tech) can still staff the show. Company cast signups stay off.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleAddShow}
+            className="px-3.5 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 transition-colors shrink-0"
+          >
+            + Add Student Show
+          </button>
+        </div>
+      )}
+
+      {categoryFilter === 'jtf_presents' && (
       <section className="mb-6 rounded-xl border border-indigo-200 bg-indigo-50 p-4 sm:p-5">
         <div className="flex flex-wrap items-end justify-between gap-2 mb-4">
           <div>
@@ -592,6 +676,7 @@ export const Shows: React.FC<ShowsProps> = ({
           </div>
         </div>
       </section>
+      )}
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <div className="min-w-[220px] flex-1">
@@ -678,39 +763,6 @@ export const Shows: React.FC<ShowsProps> = ({
 
       {/* Filters */}
       <div className="mb-4 sm:mb-6 space-y-4">
-        <div className="flex flex-wrap gap-2">
-          <button
-            onClick={() => setCategoryFilter('all')}
-            className={`px-4 py-2 rounded-lg font-medium transition-colors ${
-              categoryFilter === 'all'
-                ? 'bg-indigo-600 text-white'
-                : 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50'
-            }`}
-          >
-            All Programs ({getCategoryFilterCount('all')})
-          </button>
-          <button
-            onClick={() => setCategoryFilter('jtf_presents')}
-            className={`px-4 py-2 rounded-lg font-medium transition-colors ${
-              categoryFilter === 'jtf_presents'
-                ? 'bg-indigo-600 text-white'
-                : 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50'
-            }`}
-          >
-            JTF Presents ({getCategoryFilterCount('jtf_presents')})
-          </button>
-          <button
-            onClick={() => setCategoryFilter('standard')}
-            className={`px-4 py-2 rounded-lg font-medium transition-colors ${
-              categoryFilter === 'standard'
-                ? 'bg-indigo-600 text-white'
-                : 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50'
-            }`}
-          >
-            Standard ({getCategoryFilterCount('standard')})
-          </button>
-        </div>
-
         <div className="flex flex-wrap gap-2">
           <button
             onClick={() => setFilter('all')}
@@ -861,7 +913,36 @@ export const Shows: React.FC<ShowsProps> = ({
           <section>
             <div className="mb-3 flex items-end justify-between gap-2">
               <div>
-                <h2 className="text-lg font-semibold text-gray-900">Standard Shows</h2>
+                <h2 className="text-lg font-semibold text-gray-900">Student Shows</h2>
+                <p className="text-sm text-gray-500">Class graduation &amp; showcase performances staffed with House &amp; Tech crew.</p>
+              </div>
+              <span className="text-sm font-medium text-emerald-700">{filteredStudentShows.length} show{filteredStudentShows.length === 1 ? '' : 's'}</span>
+            </div>
+            {filteredStudentShows.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
+                {filteredStudentShows.map((show) => (
+                  <ShowCard
+                    key={show.ShowID}
+                    show={show}
+                    onManageCast={() => handleManageCast(show)}
+                    onFilterDirector={handleFilterDirectorFromCard}
+                    onFilterCastMember={handleFilterCastMemberFromCard}
+                    onViewCrewMember={handleViewCrewMemberFromCard}
+                    onSelectGame={handleSelectGameFromCard}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-dashed border-gray-300 bg-white p-6 text-sm text-gray-500">
+                No student shows found.
+              </div>
+            )}
+          </section>
+
+          <section>
+            <div className="mb-3 flex items-end justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-semibold text-gray-900">Regular Shows</h2>
                 <p className="text-sm text-gray-500">All remaining production and recurring show entries.</p>
               </div>
               <span className="text-sm font-medium text-gray-700">{filteredStandardShows.length} show{filteredStandardShows.length === 1 ? '' : 's'}</span>
@@ -906,6 +987,7 @@ export const Shows: React.FC<ShowsProps> = ({
       <ShowEditModal
         isOpen={showEditorOpen}
         show={selectedShow}
+        defaultCategory={categoryFilter === 'jtf_presents' || categoryFilter === 'student_show' ? categoryFilter : 'standard'}
         onClose={() => setShowEditorOpen(false)}
         onSaved={() => {
           setShowEditorOpen(false);

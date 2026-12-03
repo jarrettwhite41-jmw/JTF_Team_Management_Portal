@@ -77,6 +77,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
   };
 
   const isJtfPresents = show.ProgramCategory === 'jtf_presents' || String(show.ShowTypeName || '').trim().toLowerCase() === 'jtf presents';
+  const isStudentShow = show.ProgramCategory === 'student_show';
 
   return (
     <div className="bg-white rounded-lg shadow-sm border p-3 hover:shadow-md transition-shadow">
@@ -102,9 +103,20 @@ export const ShowCard: React.FC<ShowCardProps> = ({
             )}
           </p>
           <div className="mt-2 flex flex-wrap gap-1.5">
-            <span className={`px-2 py-1 rounded-full text-[10px] font-medium ${isJtfPresents ? 'bg-indigo-100 text-indigo-800' : 'bg-gray-100 text-gray-700'}`}>
-              {isJtfPresents ? 'JTF Presents' : 'Standard'}
+            <span className={`px-2 py-1 rounded-full text-[10px] font-medium ${
+              isJtfPresents
+                ? 'bg-indigo-100 text-indigo-800'
+                : isStudentShow
+                ? 'bg-emerald-100 text-emerald-800'
+                : 'bg-gray-100 text-gray-700'
+            }`}>
+              {isJtfPresents ? 'JTF Presents' : isStudentShow ? 'Student Show' : 'Regular Show'}
             </span>
+            {isStudentShow && show.ClassOfferingName && (
+              <span className="px-2 py-1 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700">
+                🎓 {show.ClassOfferingName}
+              </span>
+            )}
             {isJtfPresents && show.AttendanceEstimate != null && (
               <span className="px-2 py-1 rounded-full text-[10px] font-medium bg-indigo-50 text-indigo-700">
                 Est. attendance: {show.AttendanceEstimate}

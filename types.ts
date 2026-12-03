@@ -12,7 +12,7 @@ export interface Personnel {
   IsActive?: boolean;
 }
 
-export type ProgramCategory = 'standard' | 'jtf_presents';
+export type ProgramCategory = 'standard' | 'jtf_presents' | 'student_show';
 export type WorkflowProfile = 'default' | 'jtf_presents';
 
 export interface ShowInformation {
@@ -29,6 +29,8 @@ export interface ShowInformation {
   WorkflowProfile?: WorkflowProfile;
   AttendanceEstimate?: number | null;
   Notes?: string | null;
+  ClassOfferingID?: number | null;
+  ClassOfferingName?: string | null;
 }
 
 export interface ClassOfferings {

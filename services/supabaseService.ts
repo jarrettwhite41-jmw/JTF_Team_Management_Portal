@@ -52,21 +52,27 @@ const getSupabaseClient = () => {
 class SupabaseService {
   private client: SupabaseClient;
 
-  private normalizeProgramCategory(rawValue: unknown, showTypeName?: string): 'standard' | 'jtf_presents' {
+  private normalizeProgramCategory(rawValue: unknown, showTypeName?: string): 'standard' | 'jtf_presents' | 'student_show' {
     const normalized = String(rawValue || '').trim().toLowerCase();
     if (normalized === 'jtf_presents') {
       return 'jtf_presents';
+    }
+    if (normalized === 'student_show') {
+      return 'student_show';
     }
 
     const normalizedTypeName = String(showTypeName || '').trim().toLowerCase();
     if (normalizedTypeName === 'jtf presents') {
       return 'jtf_presents';
     }
+    if (normalizedTypeName.includes('student') || normalizedTypeName.includes('showcase')) {
+      return 'student_show';
+    }
 
     return 'standard';
   }
 
-  private normalizeWorkflowProfile(rawValue: unknown, category: 'standard' | 'jtf_presents'): 'default' | 'jtf_presents' {
+  private normalizeWorkflowProfile(rawValue: unknown, category: 'standard' | 'jtf_presents' | 'student_show'): 'default' | 'jtf_presents' {
     const normalized = String(rawValue || '').trim().toLowerCase();
     if (normalized === 'jtf_presents') {
       return 'jtf_presents';
@@ -1914,6 +1920,7 @@ class SupabaseService {
         WorkflowProfile: this.normalizeWorkflowProfile(show.workflow_profile, this.normalizeProgramCategory(show.program_category)),
         AttendanceEstimate: this.normalizeAttendanceEstimate(show.attendance_estimate),
         Notes: show.notes ?? null,
+        ClassOfferingID: show.class_offering_id ? Number(show.class_offering_id) : null,
       })) || [];
 
       return { success: true, data: transformed };
@@ -1932,6 +1939,7 @@ class SupabaseService {
           *,
           show_types(show_type_name),
           directors(personnel_id, personnel(first_name, last_name)),
+          class_offerings(offering_id, start_date, end_date, class_levels(level_name)),
           show_performances(*, personnel(*)),
           crew_duties(*, personnel(*), crew_duty_types(duty_name))
         `
@@ -2019,6 +2027,10 @@ class SupabaseService {
           WorkflowProfile: workflowProfile,
           AttendanceEstimate: this.normalizeAttendanceEstimate(show.attendance_estimate),
           Notes: show.notes ?? null,
+          ClassOfferingID: show.class_offering_id ? Number(show.class_offering_id) : null,
+          ClassOfferingName: show.class_offerings?.class_levels?.level_name
+            ? `${show.class_offerings.class_levels.level_name}${show.class_offerings.start_date ? ` (${String(show.class_offerings.start_date).slice(0, 10)})` : ''}`
+            : null,
           DirectorName: show.directors?.personnel
             ? `${show.directors.personnel.first_name || ''} ${show.directors.personnel.last_name || ''}`.trim()
             : '',
@@ -2043,7 +2055,12 @@ class SupabaseService {
       const category = this.normalizeProgramCategory(show.ProgramCategory, undefined);
       const workflowProfile = this.normalizeWorkflowProfile(show.WorkflowProfile, category);
 
-      const insertPayload = {
+      const parsedClassOfferingId = Number(show.ClassOfferingID);
+      const classOfferingId = category === 'student_show' && Number.isFinite(parsedClassOfferingId) && parsedClassOfferingId > 0
+        ? parsedClassOfferingId
+        : null;
+
+      const insertPayload: Record<string, any> = {
         show_date: show.ShowDate,
         show_time: show.ShowTime,
         show_type_id: show.ShowTypeID,
@@ -2054,7 +2071,12 @@ class SupabaseService {
         workflow_profile: workflowProfile,
         attendance_estimate: show.AttendanceEstimate ?? null,
         notes: show.Notes ?? null,
+        class_offering_id: classOfferingId,
       };
+
+      if (category === 'student_show' && show.CastSignupEnabled === undefined) {
+        insertPayload.cast_signup_enabled = false;
+      }
 
       let { data, error } = await this.client
         .from('show_information')
@@ -2062,7 +2084,7 @@ class SupabaseService {
         .select()
         .single();
 
-      if (error && (this.isMissingColumnError(error, 'program_category') || this.isMissingColumnError(error, 'workflow_profile'))) {
+      if (error && (this.isMissingColumnError(error, 'program_category') || this.isMissingColumnError(error, 'workflow_profile') || this.isMissingColumnError(error, 'class_offering_id'))) {
         const fallbackResult = await this.client
           .from('show_information')
           .insert([
@@ -2442,6 +2464,15 @@ class SupabaseService {
       if ('Notes' in show) {
         updates.notes = show.Notes ?? null;
       }
+      if ('ClassOfferingID' in show) {
+        const parsedClassOfferingId = Number(show.ClassOfferingID);
+        updates.class_offering_id = Number.isFinite(parsedClassOfferingId) && parsedClassOfferingId > 0
+          ? parsedClassOfferingId
+          : null;
+      }
+      if (updates.program_category === 'student_show' && !('CastSignupEnabled' in show)) {
+        updates.cast_signup_enabled = false;
+      }
 
       let { data, error } = await this.client
         .from('show_information')
@@ -2450,10 +2481,11 @@ class SupabaseService {
         .select()
         .single();
 
-      if (error && (this.isMissingColumnError(error, 'program_category') || this.isMissingColumnError(error, 'workflow_profile'))) {
+      if (error && (this.isMissingColumnError(error, 'program_category') || this.isMissingColumnError(error, 'workflow_profile') || this.isMissingColumnError(error, 'class_offering_id'))) {
         const fallbackUpdates = { ...updates };
         delete fallbackUpdates.program_category;
         delete fallbackUpdates.workflow_profile;
+        delete fallbackUpdates.class_offering_id;
 
         const fallbackResult = await this.client
           .from('show_information')
