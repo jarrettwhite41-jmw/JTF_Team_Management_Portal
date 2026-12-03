@@ -29,13 +29,25 @@ import { CorporateGigs } from './pages/CorporateGigs';
 import { BusinessMetrics } from './pages/BusinessMetrics';
 import { Loader } from './components/common/Loader';
 import { ContextualHelpDrawer } from './components/common/ContextualHelpDrawer';
+import { FocusSelector } from './components/common/FocusSelector';
 import { TEAM_PORTAL_GUIDE_DATA } from './constants/portalGuides';
+import {
+  canAccessPage,
+  FocusModeId,
+  getFocusModeConfig,
+  getPageMeta,
+  isPageInFocus,
+  MANAGEMENT_NAV_GROUPS,
+  TOP_LEVEL_NAV_ITEMS,
+  UTILITY_NAV_ITEMS,
+} from './constants/navigation';
 import { authService } from './services/authService';
 import { isSupabaseConfigured } from './services/supabaseClient';
 import { PageType, PortalAccessRole, PortalNavigationContext } from './types';
 
 const TEAM_PAGE_STORAGE_KEY = 'team:current-page';
 const TEAM_STUDENT_STORAGE_KEY = 'team:selected-student';
+const TEAM_FOCUS_STORAGE_KEY = 'team:focus-mode';
 const HUB_URL = (import.meta.env.VITE_PORTAL_HUB_URL as string | undefined)?.trim() || 'https://jtf-hub.vercel.app';
 
 const TEAM_PAGE_SET = new Set<PageType>([
@@ -59,21 +71,12 @@ const getInitialSelectedStudent = (): number | null => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 
-const canAccessPage = (role: PortalAccessRole, page: PageType): boolean => {
-  const adminPages: PageType[] = [
-    'personnel-management', 'personnel', 'cast', 'crew', 'bartenders',
-    'class-management', 'classes', 'show-management', 'shows', 'corporate-gigs', 'ticketing', 'games', 'workshops',
-    'special-guests', 'teacher-management', 'director-management', 'portal-access',
-    'data-import', 'inventory', 'scheduling', 'student-directory', 'student-profile', 'skills-management', 'season-planner', 'business-metrics', 'settings',
-  ];
+const FOCUS_MODE_SET = new Set<FocusModeId>(['shows', 'classes', 'ops', 'people', 'all']);
 
-  if (role === 'admin' || role === 'manager') return true;
-  if (role === 'director') return ['dashboard', 'scheduling', 'show-management', 'shows', 'ticketing', 'crew', 'cast', 'special-guests', 'director-management'].includes(page);
-  if (role === 'teacher') return ['dashboard', 'scheduling', 'class-management', 'classes', 'student-directory', 'student-profile', 'teacher-management', 'workshops', 'skills-management'].includes(page);
-  if (role === 'cast') return ['dashboard', 'scheduling', 'cast', 'shows', 'show-management'].includes(page);
-  if (role === 'student') return ['dashboard'].includes(page);
-
-  return !adminPages.includes(page) || page === 'dashboard';
+const getInitialFocusMode = (): FocusModeId | null => {
+  if (typeof window === 'undefined') return null;
+  const saved = window.localStorage.getItem(TEAM_FOCUS_STORAGE_KEY) as FocusModeId | null;
+  return saved && FOCUS_MODE_SET.has(saved) ? saved : null;
 };
 
 const App: React.FC = () => {
@@ -87,6 +90,8 @@ const App: React.FC = () => {
   const [isMobileActionsOpen, setIsMobileActionsOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const [focusMode, setFocusMode] = useState<FocusModeId | null>(getInitialFocusMode);
+  const [isFocusPickerOpen, setIsFocusPickerOpen] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
   const [sessionEmail, setSessionEmail] = useState<string | null>(null);
@@ -376,54 +381,40 @@ const App: React.FC = () => {
     );
   }
 
-  const mobileTopLevelSections = ([
-    { id: 'dashboard' as PageType, label: 'Dashboard', icon: '📊' },
-    { id: 'business-metrics' as PageType, label: 'Insights & Metrics', icon: '📈' },
-    { id: 'scheduling' as PageType, label: 'Schedule', icon: '📅' },
-    { id: 'ticketing' as PageType, label: 'Ticketing & Sales', icon: '🎟️' },
-    { id: 'inventory' as PageType, label: 'Inventory', icon: '📦' },
-    { id: 'data-import' as PageType, label: 'Import Center', icon: '⬆️' },
-  ]).filter((item) => canAccessPage(userRole, item.id));
+  const effectiveFocusMode: FocusModeId = focusMode ?? 'all';
+  const focusConfig = getFocusModeConfig(effectiveFocusMode);
+  const currentPageMeta = getPageMeta(currentPage);
 
-  const mobileSectionGroups: Array<{ label: string; icon: string; pages: Array<{ id: PageType; label: string; icon: string }> }> = [
-    {
-      label: 'Shows & Production',
-      icon: '🎭',
-      pages: ([
-        { id: 'show-management' as PageType, label: 'Shows', icon: '🎬' },
-        { id: 'corporate-gigs' as PageType, label: 'Corporate Gigs', icon: '💼' },
-        { id: 'ticketing' as PageType, label: 'Ticketing & Sales', icon: '🎟️' },
-        { id: 'crew' as PageType, label: 'Crew Assignments', icon: '🛠️' },
-        { id: 'cast' as PageType, label: 'Cast Management', icon: '🎭' },
-        { id: 'bartenders' as PageType, label: 'Bartender Management', icon: '🍺' },
-        { id: 'games' as PageType, label: 'Games', icon: '🎲' },
-      ]).filter((item) => canAccessPage(userRole, item.id)),
-    },
-    {
-      label: 'People & Staffing',
-      icon: '👥',
-      pages: ([
-        { id: 'personnel-management' as PageType, label: 'Personnel Directory', icon: '🗂️' },
-        { id: 'teacher-management' as PageType, label: 'Teacher Management', icon: '🧑‍🏫' },
-        { id: 'director-management' as PageType, label: 'Director Management', icon: '🎬' },
-        { id: 'special-guests' as PageType, label: 'Special Guests', icon: '🎤' },
-        { id: 'portal-access' as PageType, label: 'Portal Access', icon: '🔐' },
-        { id: 'settings' as PageType, label: 'Settings', icon: '⚙️' },
-        { id: 'account-recovery' as PageType, label: 'Account Recovery', icon: '🔧' },
-      ]).filter((item) => canAccessPage(userRole, item.id)),
-    },
-    {
-      label: 'Classes & Education',
-      icon: '📘',
-      pages: ([
-        { id: 'season-planner' as PageType, label: 'Season & Curriculum Planner', icon: '🗓️' },
-        { id: 'class-management' as PageType, label: 'Classes', icon: '📘' },
-        { id: 'student-directory' as PageType, label: 'Student Directory', icon: '🎓' },
-        { id: 'workshops' as PageType, label: 'Workshops', icon: '🧠' },
-        { id: 'skills-management' as PageType, label: 'Skills', icon: '⭐' },
-      ]).filter((item) => canAccessPage(userRole, item.id)),
-    },
-  ].filter((group) => group.pages.length > 0);
+  const handleSelectFocus = (nextFocus: FocusModeId) => {
+    const wasUnset = focusMode === null;
+    setFocusMode(nextFocus);
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(TEAM_FOCUS_STORAGE_KEY, nextFocus);
+    }
+    setIsFocusPickerOpen(false);
+    setIsMobileSectionsOpen(false);
+    setIsMobileMenuOpen(false);
+
+    const nextConfig = getFocusModeConfig(nextFocus);
+    if (wasUnset || (nextFocus !== 'all' && !isPageInFocus(nextFocus, currentPage))) {
+      navigateToPage(nextConfig.defaultPage);
+    }
+  };
+
+  const mobileTopLevelSections = [
+    ...TOP_LEVEL_NAV_ITEMS,
+    ...UTILITY_NAV_ITEMS,
+  ].filter(
+    (item) => canAccessPage(userRole, item.id) && isPageInFocus(effectiveFocusMode, item.id)
+  );
+
+  const mobileSectionGroups = MANAGEMENT_NAV_GROUPS.map((group) => ({
+    label: group.label,
+    icon: group.icon,
+    pages: group.children.filter(
+      (item) => canAccessPage(userRole, item.id) && isPageInFocus(effectiveFocusMode, item.id)
+    ),
+  })).filter((group) => group.pages.length > 0);
 
   const handleMobileNavigate = (page: PageType) => {
     if (canAccessPage(userRole, page)) {
@@ -444,6 +435,8 @@ const App: React.FC = () => {
         roleLabel={userRole}
         currentUserEmail={sessionEmail}
         onSignOut={handleSignOut}
+        focusMode={effectiveFocusMode}
+        onOpenFocusPicker={() => setIsFocusPickerOpen(true)}
         isOpen={isMobileMenuOpen}
         onClose={() => setIsMobileMenuOpen(false)}
         isCollapsed={isSidebarCollapsed}
@@ -498,13 +491,46 @@ const App: React.FC = () => {
               <span>💡</span>
               <span className="hidden sm:inline">Help & Guide</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setIsFocusPickerOpen(true)}
+              className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 flex items-center gap-1 transition-colors"
+              title="Switch Workspace Focus or Show All Tools"
+            >
+              <span>{focusConfig.icon}</span>
+              <span className="hidden sm:inline">Focus: {focusConfig.shortLabel}</span>
+            </button>
           </div>
-          <div className="flex items-center gap-2">
-            <p className="text-xs uppercase tracking-wide text-slate-500">{currentPage.replace(/-/g, ' ')}</p>
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 min-w-0">
+            {currentPageMeta.groupLabel && (
+              <span className="hidden sm:inline text-slate-400 truncate">
+                {currentPageMeta.groupLabel} /
+              </span>
+            )}
+            <span className="font-semibold text-slate-800 truncate flex items-center gap-1">
+              <span>{currentPageMeta.icon}</span>
+              <span>{currentPageMeta.title}</span>
+            </span>
           </div>
         </div>
-        {renderPage()}
+        {focusMode === null ? (
+          <FocusSelector
+            currentFocus={null}
+            onSelectFocus={handleSelectFocus}
+          />
+        ) : (
+          renderPage()
+        )}
       </main>
+
+      {isFocusPickerOpen && (
+        <FocusSelector
+          currentFocus={focusMode}
+          onSelectFocus={handleSelectFocus}
+          onClose={() => setIsFocusPickerOpen(false)}
+          isModal
+        />
+      )}
 
       {/* Contextual Help Drawer */}
       <ContextualHelpDrawer
@@ -534,7 +560,7 @@ const App: React.FC = () => {
       />
       <div
         className={`fixed inset-x-0 bottom-16 z-50 max-h-[65vh] overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-4 shadow-2xl transition-transform duration-300 md:hidden ${
-          isMobileSectionsOpen ? 'translate-y-0' : 'translate-y-full'
+          isMobileSectionsOpen ? 'translate-y-0' : 'translate-y-full invisible pointer-events-none'
         }`}
       >
         <div className="mb-3 flex items-center justify-between">
@@ -544,6 +570,26 @@ const App: React.FC = () => {
             className="rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100"
           >
             Close
+          </button>
+        </div>
+
+        <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-base">{focusConfig.icon}</span>
+            <div className="min-w-0">
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-blue-600">Current Focus</span>
+              <span className="block text-xs font-bold text-slate-900 truncate">{focusConfig.label}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setIsMobileSectionsOpen(false);
+              setIsFocusPickerOpen(true);
+            }}
+            className="rounded-lg bg-white border border-blue-200 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 shrink-0"
+          >
+            Switch / All
           </button>
         </div>
 
@@ -600,7 +646,7 @@ const App: React.FC = () => {
       {/* Mobile actions sheet (replaces sidebar usage on phone) */}
       <div
         className={`fixed inset-x-0 bottom-16 z-50 max-h-[55vh] overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-4 shadow-2xl transition-transform duration-300 md:hidden ${
-          isMobileActionsOpen ? 'translate-y-0' : 'translate-y-full'
+          isMobileActionsOpen ? 'translate-y-0' : 'translate-y-full invisible pointer-events-none'
         }`}
       >
         <div className="mb-3 flex items-center justify-between">
@@ -635,8 +681,8 @@ const App: React.FC = () => {
               onClick={() => handleMobileNavigate('data-import')}
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50"
             >
-              <span className="mr-2">⬆️</span>
-              Import Center
+              <span className="mr-2">📊</span>
+              Spreadsheet Import
             </button>
           )}
           <button
@@ -650,7 +696,7 @@ const App: React.FC = () => {
       </div>
 
       {/* Mobile bottom navigation */}
-      <nav className="fixed bottom-0 left-0 right-0 z-50 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden">
+      <nav className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden">
         <div className="mx-auto grid h-16 max-w-2xl grid-cols-4 px-2">
           <button
             onClick={() => handleMobileNavigate('dashboard')}

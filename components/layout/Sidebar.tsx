@@ -1,5 +1,14 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
-import { PageType, NavigationItem, PortalAccessRole } from '../../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { PageType, PortalAccessRole } from '../../types';
+import {
+  canAccessPage,
+  FocusModeId,
+  getFocusModeConfig,
+  isPageInFocus,
+  MANAGEMENT_NAV_GROUPS,
+  TOP_LEVEL_NAV_ITEMS,
+  UTILITY_NAV_ITEMS,
+} from '../../constants/navigation';
 
 interface SidebarProps {
   currentPage: PageType;
@@ -7,6 +16,8 @@ interface SidebarProps {
   roleLabel?: PortalAccessRole | null;
   currentUserEmail?: string | null;
   onSignOut?: () => void;
+  focusMode: FocusModeId;
+  onOpenFocusPicker?: () => void;
   isOpen?: boolean;
   onClose?: () => void;
   isCollapsed?: boolean;
@@ -19,78 +30,53 @@ export const Sidebar: React.FC<SidebarProps> = ({
   roleLabel,
   currentUserEmail,
   onSignOut,
+  focusMode,
+  onOpenFocusPicker,
   isOpen = false,
   onClose,
   isCollapsed = false,
   onToggleCollapse,
 }) => {
-  const canAccessItem = (role: PortalAccessRole | null | undefined, page: PageType): boolean => {
-    if (!role) return false;
-    if (role === 'admin' || role === 'manager') return true;
-    if (role === 'director') return ['dashboard', 'scheduling', 'crm-operations', 'show-management', 'shows', 'ticketing', 'crew', 'cast', 'special-guests', 'director-management'].includes(page);
-    if (role === 'teacher') return ['dashboard', 'scheduling', 'crm-operations', 'class-management', 'classes', 'student-directory', 'student-profile', 'teacher-management', 'workshops', 'skills-management'].includes(page);
-    if (role === 'cast') return ['dashboard', 'scheduling', 'cast', 'shows', 'show-management'].includes(page);
-    if (role === 'student') return page === 'dashboard';
-    return page === 'dashboard';
-  };
-  const topLevelItems: NavigationItem[] = useMemo(() => [
-    { id: 'dashboard', label: 'Dashboard', icon: '📊' },
-    { id: 'business-metrics', label: 'Insights & Metrics', icon: '📈' },
-    { id: 'scheduling', label: 'Schedule', icon: '📅' },
-    { id: 'crm-operations', label: 'Theater CRM & Ops', icon: '🏢' },
-    { id: 'inventory', label: 'Inventory', icon: '📦' },
-  ].filter(item => canAccessItem(roleLabel, item.id)), [roleLabel]);
+  const focusConfig = getFocusModeConfig(focusMode);
 
-  const managementGroups = useMemo(() => [
-    {
-      id: 'show-management',
-      label: 'Shows & Production',
-      icon: '🎭',
-      defaultPage: 'show-management' as PageType,
-      children: [
-        { id: 'show-management', label: 'Shows', icon: '🎬' },
-        { id: 'corporate-gigs', label: 'Corporate Gigs', icon: '💼' },
-        { id: 'ticketing', label: 'Ticketing & Sales', icon: '🎟️' },
-        { id: 'crew', label: 'Crew Assignments', icon: '🛠️' },
-        { id: 'cast', label: 'Cast Management', icon: '🎭' },
-        { id: 'bartenders', label: 'Bartender Management', icon: '🍺' },
-        { id: 'games', label: 'Games', icon: '🎲' },
-      ] as NavigationItem[],
-    },
-    {
-      id: 'people-management',
-      label: 'People & Staffing',
-      icon: '👥',
-      defaultPage: 'personnel-management' as PageType,
-      children: [
-        { id: 'personnel-management', label: 'Company Roster', icon: '🗂️' },
-        { id: 'teacher-management', label: 'Instructors', icon: '🧑‍🏫' },
-        { id: 'director-management', label: 'Show Directors', icon: '🎬' },
-        { id: 'special-guests', label: 'Guest Artists', icon: '🎤' },
-        { id: 'portal-access', label: 'User Roles & Logins', icon: '🔐' },
-        { id: 'settings', label: 'Settings', icon: '⚙️' },
-        { id: 'account-recovery', label: 'Account Help', icon: '🔧' },
-      ] as NavigationItem[],
-    },
-    {
-      id: 'class-management',
-      label: 'Classes & Conservatory',
-      icon: '📘',
-      defaultPage: 'class-management' as PageType,
-      children: [
-        { id: 'season-planner', label: 'Season & Curriculum Planner', icon: '🗓️' },
-        { id: 'class-management', label: 'Class Offerings', icon: '📘' },
-        { id: 'student-directory', label: 'Student Directory', icon: '🎓' },
-        { id: 'workshops', label: 'Workshops', icon: '🧠' },
-        { id: 'skills-management', label: 'Curriculum & Skills', icon: '⭐' },
-      ] as NavigationItem[],
-    },
-  ].map(group => ({
-    ...group,
-    children: group.children.filter(child => canAccessItem(roleLabel, child.id)),
-  })).filter(group => group.children.length > 0), [roleLabel]);  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(
-    new Set(managementGroups.map((group) => group.id))
+  const topLevelItems = useMemo(
+    () =>
+      TOP_LEVEL_NAV_ITEMS.filter(
+        (item) => canAccessPage(roleLabel, item.id) && isPageInFocus(focusMode, item.id)
+      ),
+    [roleLabel, focusMode]
   );
+
+  const managementGroups = useMemo(
+    () =>
+      MANAGEMENT_NAV_GROUPS.map((group) => ({
+        ...group,
+        children: group.children.filter(
+          (child) => canAccessPage(roleLabel, child.id) && isPageInFocus(focusMode, child.id)
+        ),
+      })).filter((group) => group.children.length > 0),
+    [roleLabel, focusMode]
+  );
+
+  const utilityItems = useMemo(
+    () =>
+      UTILITY_NAV_ITEMS.filter(
+        (item) => canAccessPage(roleLabel, item.id) && isPageInFocus(focusMode, item.id)
+      ),
+    [roleLabel, focusMode]
+  );
+
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(
+    new Set(MANAGEMENT_NAV_GROUPS.map((group) => group.id))
+  );
+
+  useEffect(() => {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      managementGroups.forEach((group) => next.add(group.id));
+      return next;
+    });
+  }, [focusMode, managementGroups]);
 
   useEffect(() => {
     const owningGroup = managementGroups.find((group) => group.children.some((item) => item.id === currentPage));
@@ -186,8 +172,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
+        {/* Focus Mode Switcher */}
+        {onOpenFocusPicker && (
+          <div className="px-2 pt-3 pb-1">
+            {!isCollapsed ? (
+              <button
+                type="button"
+                onClick={onOpenFocusPicker}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-left transition-colors"
+                title="Switch workspace focus or view All Tools"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <span className="text-base leading-none">{focusConfig.icon}</span>
+                  <span className="min-w-0">
+                    <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Focus</span>
+                    <span className="block text-xs font-semibold text-white truncate">{focusConfig.shortLabel}</span>
+                  </span>
+                </span>
+                <span className="text-[11px] font-medium text-blue-400 shrink-0">Switch</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenFocusPicker}
+                title={`Focus: ${focusConfig.label} (Click to switch)`}
+                className="w-full flex justify-center p-2 rounded-lg bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 transition-colors"
+              >
+                <span className="text-base leading-none">{focusConfig.icon}</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Navigation */}
-        <nav className="flex-1 p-2 pt-3 overflow-y-auto overflow-x-hidden">
+        <nav className="flex-1 p-2 pt-2 overflow-y-auto overflow-x-hidden">
           {!isCollapsed && <p className="jtf-nav-label">Navigation</p>}
           <ul className="space-y-0.5 mb-3">
             {topLevelItems.map((item) => (
@@ -233,10 +251,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               return (
                 <div key={group.id} className="rounded-lg border border-slate-800/80 overflow-hidden">
                   <button
-                    onClick={() => {
-                      handleNavigate(group.defaultPage);
-                      toggleGroup(group.id);
-                    }}
+                    type="button"
+                    onClick={() => toggleGroup(group.id)}
+                    aria-expanded={isExpanded}
                     className={`w-full flex items-center justify-between px-3 py-2.5 text-left transition-colors ${
                       hasActiveChild ? 'jtf-nav-active-soft' : 'jtf-nav-item'
                     }`}
@@ -272,20 +289,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
             })}
           </div>
 
-          {canAccessItem(roleLabel, 'data-import') && (
-            <div className={`mt-4 pt-4 border-t border-white/10 ${isCollapsed ? 'flex justify-center' : ''}`}>
-              <button
-                onClick={() => handleNavigate('data-import')}
-                title={isCollapsed ? 'Spreadsheet Roster Upload' : undefined}
-                className={`flex items-center ${isCollapsed ? 'justify-center px-2' : 'w-full gap-3 px-3'} py-2.5 rounded-lg text-left transition-all duration-150 ${
-                  currentPage === 'data-import'
-                    ? 'jtf-nav-active font-semibold'
-                    : 'jtf-nav-item'
-                }`}
-              >
-                <span className="text-lg leading-none">📊</span>
-                {!isCollapsed && <span className="text-sm truncate">Spreadsheet Import</span>}
-              </button>
+          {utilityItems.length > 0 && (
+            <div className={`mt-4 pt-4 border-t border-white/10 ${isCollapsed ? 'flex flex-col items-center gap-1' : 'space-y-1'}`}>
+              {utilityItems.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => handleNavigate(item.id)}
+                  title={isCollapsed ? item.label : undefined}
+                  className={`flex items-center ${isCollapsed ? 'justify-center px-2' : 'w-full gap-3 px-3'} py-2.5 rounded-lg text-left transition-all duration-150 ${
+                    currentPage === item.id
+                      ? 'jtf-nav-active font-semibold'
+                      : 'jtf-nav-item'
+                  }`}
+                >
+                  <span className="text-lg leading-none">{item.icon}</span>
+                  {!isCollapsed && <span className="text-sm truncate">{item.label}</span>}
+                </button>
+              ))}
             </div>
           )}
         </nav>
