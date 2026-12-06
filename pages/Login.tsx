@@ -6,11 +6,25 @@ export const Login: React.FC = () => {
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isResetMode, setIsResetMode] = useState(false);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setResetNotice(null);
     setIsSubmitting(true);
+
+    if (isResetMode) {
+      const result = await authService.requestPasswordReset(email.trim());
+      if (!result.success) {
+        setError(result.error || 'Unable to send reset link.');
+      } else {
+        setResetNotice('If an active account exists for that email, a password reset link has been sent. Check your inbox and spam folder.');
+      }
+      setIsSubmitting(false);
+      return;
+    }
 
     const result = await authService.signIn(email.trim(), password);
     if (!result.success) {
@@ -27,8 +41,14 @@ export const Login: React.FC = () => {
           <div className="bg-slate-900 rounded-lg p-3 mb-4 w-full flex justify-center">
             <img src="/logo.png" alt="Just The Funny" className="h-10 w-auto object-contain" />
           </div>
-          <h1 className="text-2xl font-bold text-slate-900 mb-1">Team Portal Login</h1>
-          <p className="text-sm text-slate-500">Sign in with your assigned team account.</p>
+          <h1 className="text-2xl font-bold text-slate-900 mb-1">
+            {isResetMode ? 'Reset Password' : 'Team Portal Login'}
+          </h1>
+          <p className="text-sm text-slate-500">
+            {isResetMode
+              ? 'Enter the email address assigned to your account by Team.'
+              : 'Sign in with your assigned team account.'}
+          </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -46,28 +66,49 @@ export const Login: React.FC = () => {
             />
           </div>
 
-          <div>
-            <label htmlFor="login-password" className="block text-sm font-medium text-gray-700 mb-1">Password</label>
-            <input
-              id="login-password"
-              type="password"
-              value={password}
-              onChange={e => setPassword(e.target.value)}
-              placeholder="Enter your password"
-              title="Password"
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-primary-300"
-              required
-            />
-          </div>
+          {!isResetMode && (
+            <div>
+              <label htmlFor="login-password" className="block text-sm font-medium text-gray-700 mb-1">Password</label>
+              <input
+                id="login-password"
+                type="password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                placeholder="Enter your password"
+                title="Password"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-primary-300"
+                required
+              />
+            </div>
+          )}
 
           {error && <p className="text-sm text-red-600">{error}</p>}
+          {resetNotice && (
+            <p className="text-sm text-green-700 bg-green-50 border border-green-200 rounded-lg p-2.5">
+              {resetNotice}
+            </p>
+          )}
 
           <button
             type="submit"
             disabled={isSubmitting}
             className="w-full px-4 py-2 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-60"
           >
-            {isSubmitting ? 'Signing In...' : 'Sign In'}
+            {isSubmitting
+              ? (isResetMode ? 'Sending...' : 'Signing In...')
+              : (isResetMode ? 'Send Reset Link' : 'Sign In')}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsResetMode((prev) => !prev);
+              setError(null);
+              setResetNotice(null);
+            }}
+            className="w-full text-center text-xs font-semibold text-blue-600 hover:underline pt-1"
+          >
+            {isResetMode ? '← Back to Sign In' : 'Forgot password?'}
           </button>
         </form>
       </div>

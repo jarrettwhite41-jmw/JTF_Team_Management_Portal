@@ -31,6 +31,39 @@ class AuthService {
     await supabase.auth.signOut();
   }
 
+  async updatePassword(newPassword: string): Promise<{ success: boolean; error?: string }> {
+    const password = newPassword.trim();
+    if (!password || password.length < 8) {
+      return { success: false, error: 'Password must be at least 8 characters.' };
+    }
+
+    const { error } = await supabase.auth.updateUser({ password });
+    if (error) return { success: false, error: error.message };
+    return { success: true };
+  }
+
+  async requestPasswordReset(email: string): Promise<{ success: boolean; error?: string }> {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized) return { success: false, error: 'Enter your email address.' };
+
+    const { data: allowed } = await supabase.rpc('can_request_portal_password_reset', {
+      p_email: normalized,
+      p_portal_name: 'team',
+    });
+
+    if (!allowed) {
+      return { success: true };
+    }
+
+    const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const { error } = await supabase.auth.resetPasswordForEmail(
+      normalized,
+      redirectTo ? { redirectTo } : undefined,
+    );
+    if (error) return { success: false, error: error.message };
+    return { success: true };
+  }
+
   onAuthStateChange(callback: (event: AuthChangeEvent, session: Session | null) => void) {
     return supabase.auth.onAuthStateChange(callback);
   }

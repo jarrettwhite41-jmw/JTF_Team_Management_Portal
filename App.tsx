@@ -99,6 +99,13 @@ const App: React.FC = () => {
   const [userRole, setUserRole] = useState<PortalAccessRole | null>(null);
   const [accessDenied, setAccessDenied] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(() =>
+    typeof window !== 'undefined' && window.location.hash.includes('type=recovery')
+  );
+  const [recoveryPassword, setRecoveryPassword] = useState('');
+  const [recoveryConfirm, setRecoveryConfirm] = useState('');
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [recoverySaving, setRecoverySaving] = useState(false);
 
   React.useEffect(() => {
     let mounted = true;
@@ -123,7 +130,10 @@ const App: React.FC = () => {
 
     initializeAuth();
 
-    const { data } = authService.onAuthStateChange((_event, session) => {
+    const { data } = authService.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      }
       setSessionUserId(session?.user?.id ?? null);
       setSessionEmail(session?.user?.email ?? null);
     });
@@ -394,6 +404,74 @@ const App: React.FC = () => {
 
   if (!sessionUserId) {
     return <Login />;
+  }
+
+  if (isPasswordRecovery) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-slate-100 p-6">
+        <form
+          className="w-full max-w-md bg-white rounded-xl border border-slate-200 shadow-xl p-8 space-y-4"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setRecoveryError(null);
+            if (recoveryPassword.trim().length < 8) {
+              setRecoveryError('Password must be at least 8 characters.');
+              return;
+            }
+            if (recoveryPassword.trim() !== recoveryConfirm.trim()) {
+              setRecoveryError('Password confirmation does not match.');
+              return;
+            }
+            setRecoverySaving(true);
+            const res = await authService.updatePassword(recoveryPassword);
+            setRecoverySaving(false);
+            if (!res.success) {
+              setRecoveryError(res.error || 'Unable to update password.');
+              return;
+            }
+            setIsPasswordRecovery(false);
+            setRecoveryPassword('');
+            setRecoveryConfirm('');
+            if (typeof window !== 'undefined' && window.location.hash.includes('type=recovery')) {
+              window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+            }
+          }}
+        >
+          <h1 className="text-xl font-bold text-slate-900">Set New Password</h1>
+          <p className="text-sm text-slate-500">Enter a new password (at least 8 characters) for your Team Portal account.</p>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">New Password</label>
+            <input
+              type="password"
+              value={recoveryPassword}
+              onChange={(e) => setRecoveryPassword(e.target.value)}
+              required
+              minLength={8}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Confirm New Password</label>
+            <input
+              type="password"
+              value={recoveryConfirm}
+              onChange={(e) => setRecoveryConfirm(e.target.value)}
+              required
+              minLength={8}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+            />
+          </div>
+          {recoveryError && <p className="text-sm text-red-600">{recoveryError}</p>}
+          <button
+            type="submit"
+            disabled={recoverySaving}
+            className="w-full px-4 py-2 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-60"
+          >
+            {recoverySaving ? 'Updating...' : 'Update Password'}
+          </button>
+        </form>
+      </div>
+    );
   }
 
   if (accessDenied || !userRole) {
