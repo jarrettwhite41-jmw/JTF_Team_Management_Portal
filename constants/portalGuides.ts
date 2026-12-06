@@ -20,7 +20,29 @@ export const TEAM_PORTAL_GUIDE_DATA: PortalGuideData = {
       ],
       tips: [
         'Every metric card and action tile is interactive—clicking it takes you straight to the relevant management page.',
+        'Use the Workspace Focus switcher in the sidebar or top bar to focus on Shows, Classes, Ops & CRM, People & Admin, or switch to All Tools anytime.',
         'The timestamp indicates the last live sync with the Supabase database.',
+      ],
+    },
+    'business-metrics': {
+      title: 'Insights & Teaching Logs',
+      icon: '📈',
+      description:
+        'Executive suite for payroll-ready Instructor Teaching & Sub Logs, Company Metrics & Health, and Stage & Cast Analytics.',
+      workflow: [
+        'Instructor Teaching & Sub Logs: filter by Pay Period dates or select a specific Class Cycle to review confirmed teaching days separated into Regular Scheduled Classes and Subbed / Covered Classes.',
+        'Review the Individual Session Verification Log before processing pay—only confirmed, non-cancelled, and non-rescheduled meetings count toward totals.',
+        'Company Metrics & Health: monitor conservatory students, active classes, and overall theater operational health.',
+        'Stage & Cast Analytics: inspect cast participation and stage performance trends.',
+      ],
+      tips: [
+        'Unconfirmed, cancelled, and rescheduled class meetings appear in the verification table for visibility but are automatically excluded from pay totals.',
+      ],
+      crossPortalImpact: [
+        {
+          portal: 'Instructor Portal',
+          description: 'When an instructor or assigned substitute clicks "Confirm I Taught This Date" after class, that confirmed date appears here for payroll review.',
+        },
       ],
     },
     'crm-operations': {
@@ -127,14 +149,15 @@ export const TEAM_PORTAL_GUIDE_DATA: PortalGuideData = {
       title: 'Shows & Production',
       icon: '🎬',
       description:
-        'Create and schedule public shows, assign director and cast lineups, track ticket sales, and manage crew duty assignments.',
+        'Create and schedule Regular Shows, JTF Presents shows, and Student Shows; assign directors, cast or student rosters, and crew duties.',
       workflow: [
-        'Schedule a new show by specifying title, date, time, venue stage, and director.',
-        'Assign cast members and set caller / host roles.',
-        'Assign crew duties (sound, lights, door/concessions, stage manager).',
+        'Switch between Regular Shows, JTF Presents (cast pitches and open Friday slots), and Student Shows (class showcases).',
+        'Click "+ Add New Show" to create a show; for Student Shows, link the Class Offering to pull enrolled students onto the showcase roster.',
+        'Assign directors, cast/student performers, caller/host roles, and crew duties (House, Tech, Box, Bartender).',
         'Review ticket sales integration and attendee counts.',
       ],
       tips: [
+        'Student Shows only show Crew / Theater Assist options in the Cast Portal so company cast members aren’t prompted to perform in student showcases.',
         'Shows published here automatically appear on the Cast and Director portals for performer call-times and setlists.',
       ],
       crossPortalImpact: [
@@ -152,20 +175,20 @@ export const TEAM_PORTAL_GUIDE_DATA: PortalGuideData = {
       title: 'Classes & Conservatory',
       icon: '📘',
       description:
-        'Conservatory curriculum management. Create class offerings, assign instructors, manage enrollment caps, and track student attendance and graduation progress.',
+        'Conservatory curriculum management. Create class offerings, assign instructors and per-date substitutes, manage enrollment caps, and track student attendance and graduation progress.',
       workflow: [
-        'Create class offerings specifying level (Level 1–5, English or Spanish), day, time, and room.',
-        'Assign lead instructors and teaching assistants.',
-        'Enroll students and monitor capacity limits.',
-        'Track graduation requirements and eligibility for next-level promotions.',
+        'Create class offerings specifying level (Level 1–5, English or Spanish), dates, and room.',
+        'Open a class and go to the Notes tab to assign or replace the Assigned Substitute for a specific Session Date (one teacher per meeting).',
+        'Enroll students, monitor capacity limits, and track graduation requirements.',
       ],
       tips: [
+        'Assigning a substitute in the Team Portal immediately grants that instructor scoped access to the class’s handoff, roster, attendance, and linked student showcase until removed.',
         'Newly enrolled Level 1 students automatically trigger a welcome package signature requirement in the CRM.',
       ],
       crossPortalImpact: [
         {
           portal: 'Instructor Portal',
-          description: 'Creating a class and assigning a teacher instantly populates the teacher’s dashboard and generates weekly attendance rosters.',
+          description: 'Creating a class and assigning a teacher—or assigning a substitute for a meeting date—immediately grants access in the Instructor Portal for attendance, handoffs, and teaching confirmation.',
         },
         {
           portal: 'Operations CRM',
