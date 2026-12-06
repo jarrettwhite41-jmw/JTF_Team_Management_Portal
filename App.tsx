@@ -30,6 +30,7 @@ import { BusinessMetrics } from './pages/BusinessMetrics';
 import { Loader } from './components/common/Loader';
 import { ContextualHelpDrawer } from './components/common/ContextualHelpDrawer';
 import { FocusSelector } from './components/common/FocusSelector';
+import { MobileAppBanner } from './components/common/MobileAppBanner';
 import { TEAM_PORTAL_GUIDE_DATA } from './constants/portalGuides';
 import {
   canAccessPage,
@@ -175,11 +176,44 @@ const App: React.FC = () => {
     if (context?.crmTab) {
       setCrmInitialTab(context.crmTab);
     }
+    if (page !== currentPage && typeof window !== 'undefined') {
+      window.history.pushState({ jtfTeamPage: page }, '');
+    }
     setNavContext(context || {});
     setPageHistory((prev) => (page !== currentPage ? [...prev, currentPage].slice(-20) : prev));
     setCurrentPage(page);
     if (page !== 'student-profile') setSelectedStudentId(null);
   };
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!window.history.state || !window.history.state.jtfTeamPage) {
+      window.history.replaceState({ jtfTeamPage: currentPage }, '');
+    }
+
+    const onPopState = (event: PopStateEvent) => {
+      if (isHelpOpen) {
+        setIsHelpOpen(false);
+        return;
+      }
+      if (isFocusPickerOpen) {
+        setIsFocusPickerOpen(false);
+        return;
+      }
+      if (isMobileSectionsOpen) {
+        setIsMobileSectionsOpen(false);
+        return;
+      }
+      const prevPage = event.state?.jtfTeamPage as PageType | undefined;
+      if (prevPage && TEAM_PAGE_SET.has(prevPage)) {
+        setCurrentPage(prevPage);
+        setPageHistory((prev) => prev.slice(0, -1));
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [isHelpOpen, isFocusPickerOpen, isMobileSectionsOpen]);
 
   const handleBackPage = () => {
     setPageHistory((prev) => {
@@ -513,6 +547,7 @@ const App: React.FC = () => {
             </span>
           </div>
         </div>
+        <MobileAppBanner portalLabel="JTF Team Portal" />
         {focusMode === null ? (
           <FocusSelector
             currentFocus={null}

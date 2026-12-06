@@ -195,7 +195,13 @@ export const PersonnelModal: React.FC<PersonnelModalProps> = ({
                     required
                   />
                 ) : (
-                  <p className="py-2 text-gray-900">{formData.PrimaryEmail}</p>
+                  <p className="py-2 text-gray-900">
+                    {formData.PrimaryEmail ? (
+                      <a href={`mailto:${formData.PrimaryEmail}`} className="text-primary-600 hover:underline">
+                        {formData.PrimaryEmail}
+                      </a>
+                    ) : null}
+                  </p>
                 )}
               </div>
 
@@ -211,7 +217,13 @@ export const PersonnelModal: React.FC<PersonnelModalProps> = ({
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-transparent"
                   />
                 ) : (
-                  <p className="py-2 text-gray-900">{formData.PrimaryPhone}</p>
+                  <p className="py-2 text-gray-900">
+                    {formData.PrimaryPhone ? (
+                      <a href={`tel:${formData.PrimaryPhone}`} className="text-primary-600 hover:underline">
+                        {formData.PrimaryPhone}
+                      </a>
+                    ) : null}
+                  </p>
                 )}
               </div>
 
@@ -280,7 +292,15 @@ export const PersonnelModal: React.FC<PersonnelModalProps> = ({
                     placeholder="(555) 000-0000"
                   />
                 ) : (
-                  <p className="py-2 text-gray-900">{formData.EmergencyContactPhone || 'None'}</p>
+                  <p className="py-2 text-gray-900">
+                    {formData.EmergencyContactPhone ? (
+                      <a href={`tel:${formData.EmergencyContactPhone}`} className="text-primary-600 hover:underline">
+                        {formData.EmergencyContactPhone}
+                      </a>
+                    ) : (
+                      'None'
+                    )}
+                  </p>
                 )}
               </div>
             </div>
