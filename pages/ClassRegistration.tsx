@@ -2,9 +2,10 @@
 import { ClassCard } from '../components/classes/ClassCard';
 import { ClassManagementModal } from '../components/classes/ClassManagementModal';
 import { ClassEditModal } from '../components/classes/ClassEditModal';
+import { ShowEditModal } from '../components/shows/ShowEditModal';
 import { Loader } from '../components/common/Loader';
 import { Message } from '../components/common/Message';
-import { PageType } from '../types';
+import { PageType, ShowWithDetails } from '../types';
 import { gasService } from '../services/googleAppsScript';
 import { supabaseService } from '../services/supabaseService';
 
@@ -42,6 +43,12 @@ export const ClassRegistration: React.FC<ClassRegistrationProps> = ({ onNavigate
   const [showNewClassModal, setShowNewClassModal] = useState(false);
   const [selectedClass, setSelectedClass] = useState<ClassOffering | null>(null);
   const [showManagementModal, setShowManagementModal] = useState(false);
+  const [linkedShowsByOfferingId, setLinkedShowsByOfferingId] = useState<Record<number, ShowWithDetails>>({});
+  const [showcaseModalState, setShowcaseModalState] = useState<{
+    isOpen: boolean;
+    show: ShowWithDetails | null;
+    classOffering: ClassOffering | null;
+  }>({ isOpen: false, show: null, classOffering: null });
 
   useEffect(() => {
     loadClasses();
@@ -54,12 +61,26 @@ export const ClassRegistration: React.FC<ClassRegistrationProps> = ({ onNavigate
   const loadClasses = async () => {
     setIsLoading(true);
     try {
-      const response = await gasService.getAllClassOfferings();
+      const [response, showsResponse] = await Promise.all([
+        gasService.getAllClassOfferings(),
+        gasService.getAllShows(),
+      ]);
 
       if (response.success && response.data) {
         setClasses(response.data);
       } else {
         setMessage({ type: 'error', text: response.error || 'Failed to load classes' });
+      }
+
+      if (showsResponse.success && Array.isArray(showsResponse.data)) {
+        const map: Record<number, ShowWithDetails> = {};
+        showsResponse.data.forEach((s: any) => {
+          const cid = Number(s.ClassOfferingID);
+          if (cid > 0 && !map[cid]) {
+            map[cid] = s;
+          }
+        });
+        setLinkedShowsByOfferingId(map);
       }
     } catch (error) {
       setMessage({ type: 'error', text: 'Error loading classes' });
@@ -278,7 +299,15 @@ export const ClassRegistration: React.FC<ClassRegistrationProps> = ({ onNavigate
             <ClassCard
               key={classOffering.OfferingID}
               classOffering={classOffering}
+              linkedShowcase={linkedShowsByOfferingId[classOffering.OfferingID] || null}
               onManage={() => handleManageClass(classOffering)}
+              onSetupShowcase={() =>
+                setShowcaseModalState({
+                  isOpen: true,
+                  show: linkedShowsByOfferingId[classOffering.OfferingID] || null,
+                  classOffering,
+                })
+              }
               onDelete={() => handleDeleteClass(classOffering)}
             />
           ))}
@@ -333,6 +362,19 @@ export const ClassRegistration: React.FC<ClassRegistrationProps> = ({ onNavigate
           onRefresh={loadClasses}
         />
       )}
+
+      {/* Linked Student Showcase Modal */}
+      <ShowEditModal
+        isOpen={showcaseModalState.isOpen}
+        show={showcaseModalState.show}
+        defaultCategory="student_show"
+        defaultClassOffering={showcaseModalState.classOffering}
+        onClose={() => setShowcaseModalState({ isOpen: false, show: null, classOffering: null })}
+        onSaved={() => {
+          setShowcaseModalState({ isOpen: false, show: null, classOffering: null });
+          loadClasses();
+        }}
+      />
     </div>
   );
 };

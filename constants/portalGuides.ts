@@ -178,6 +178,7 @@ export const TEAM_PORTAL_GUIDE_DATA: PortalGuideData = {
         'Conservatory curriculum management. Create class offerings, assign instructors and per-date substitutes, manage enrollment caps, and track student attendance and graduation progress.',
       workflow: [
         'Create class offerings specifying level (Level 1–5, English or Spanish), dates, and room.',
+        'Use the "🎓 Student Show" button on any class card to create or edit a linked Student Showcase with the class, date, and room pre-filled.',
         'Open a class and go to the Notes tab to assign or replace the Assigned Substitute for a specific Session Date (one teacher per meeting).',
         'Enroll students, monitor capacity limits, and track graduation requirements.',
       ],

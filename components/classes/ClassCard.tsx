@@ -5,11 +5,13 @@ import { printFirstDaySignInSheet } from '../../utils/printSignInSheet';
 
 interface ClassCardProps {
   classOffering: any;
+  linkedShowcase?: any | null;
   onManage: () => void;
+  onSetupShowcase?: () => void;
   onDelete?: () => void;
 }
 
-export const ClassCard: React.FC<ClassCardProps> = ({ classOffering, onManage, onDelete }) => {
+export const ClassCard: React.FC<ClassCardProps> = ({ classOffering, linkedShowcase, onManage, onSetupShowcase, onDelete }) => {
   const [isPrinting, setIsPrinting] = useState(false);
 
   const handlePrintSignIn = async (e: React.MouseEvent) => {
@@ -150,7 +152,24 @@ export const ClassCard: React.FC<ClassCardProps> = ({ classOffering, onManage, o
           </svg>
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap justify-end">
+          {onSetupShowcase && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSetupShowcase();
+              }}
+              title={linkedShowcase ? 'Edit linked Student Showcase' : 'Set up a Student Showcase for this class'}
+              className={`inline-flex items-center px-2.5 py-1.5 text-xs font-semibold rounded-md border shadow-sm transition-colors ${
+                linkedShowcase
+                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                  : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50 hover:text-gray-900'
+              }`}
+            >
+              🎓 {linkedShowcase ? 'Showcase' : 'Student Show'}
+            </button>
+          )}
           <button
             type="button"
             onClick={handlePrintSignIn}

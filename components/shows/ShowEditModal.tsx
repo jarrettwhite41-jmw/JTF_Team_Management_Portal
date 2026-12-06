@@ -7,6 +7,12 @@ interface ShowEditModalProps {
   isOpen: boolean;
   show?: ShowWithDetails | null;
   defaultCategory?: ProgramCategory;
+  defaultClassOffering?: {
+    OfferingID: number;
+    EndDate?: string;
+    RoomName?: string;
+    VenueOrRoom?: string;
+  } | null;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -53,7 +59,7 @@ const toDateInputValue = (value: Date | string | undefined) => {
   return `${year}-${month}-${day}`;
 };
 
-export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, defaultCategory = 'standard', onClose, onSaved }) => {
+export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, defaultCategory = 'standard', defaultClassOffering = null, onClose, onSaved }) => {
   const [form, setForm] = useState(emptyForm);
   const [showTypes, setShowTypes] = useState<ShowTypeOption[]>([]);
   const [directors, setDirectors] = useState<DirectorOption[]>([]);
@@ -149,10 +155,13 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, defa
     } else {
       setForm({
         ...emptyForm,
-        ProgramCategory: defaultCategory,
+        ProgramCategory: defaultClassOffering ? 'student_show' : defaultCategory,
+        ClassOfferingID: defaultClassOffering ? String(defaultClassOffering.OfferingID) : '',
+        ShowDate: defaultClassOffering?.EndDate ? toDateInputValue(defaultClassOffering.EndDate) : '',
+        Venue: defaultClassOffering?.RoomName || defaultClassOffering?.VenueOrRoom || '',
       });
     }
-  }, [isOpen, show, defaultCategory]);
+  }, [isOpen, show, defaultCategory, defaultClassOffering]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
