@@ -323,7 +323,7 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
       });
 
       if (res.success) {
-        setMessage({ type: 'success', text: `Added substitute instructor ${subName} for ${sessionDate}.` });
+        setMessage({ type: 'success', text: `Assigned substitute ${subName} for ${sessionDate}.` });
         setSelectedSubTeacherId('');
         setSubNote('');
         const subsRes = await gasService.getClassSessionSubstitutes(classOffering.OfferingID);
@@ -1174,15 +1174,15 @@ export const ClassManagementModal: React.FC<ClassManagementModalProps> = ({
                       <div className="flex items-center gap-2">
                         <span className="text-base">🔄</span>
                         <h4 className="text-sm font-semibold text-amber-900">
-                          Substitute Instructors for {sessionDate}
+                          Assigned Substitute for {sessionDate}
                         </h4>
                       </div>
                       <span className="text-xs text-amber-700 font-medium">
-                        Covers & Additional Faculty
+                        One teacher per meeting
                       </span>
                     </div>
                     <p className="text-xs text-amber-800 mb-3">
-                      Log any faculty member(s) subbing or co-teaching on this specific session date. Multiple subs can be added.
+                      Assign or replace the substitute instructor covering this meeting date. Assigning a substitute grants them access to this class&apos;s handoff, roster, and attendance.
                     </p>
 
                     <div className="flex flex-wrap items-center gap-2 mb-3">

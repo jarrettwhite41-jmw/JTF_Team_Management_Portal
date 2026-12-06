@@ -3397,6 +3397,13 @@ class SupabaseService {
 
   async addClassSessionSubstitute(sub: Omit<ClassSessionSubstitute, 'SubstituteID' | 'CreatedAt'>): Promise<ApiResponse<ClassSessionSubstitute>> {
     try {
+      // One teacher per meeting: replace any existing substitute for this offering + date
+      await this.client
+        .from('class_session_substitutes')
+        .delete()
+        .eq('offering_id', sub.OfferingID)
+        .eq('session_date', sub.SessionDate);
+
       const { data, error } = await this.client
         .from('class_session_substitutes')
         .insert({
@@ -3411,6 +3418,26 @@ class SupabaseService {
         .single();
 
       if (error) throw error;
+
+      // Sync class_meetings so substitute RLS & "Class at a glance" stay aligned
+      const { data: offRow } = await this.client
+        .from('class_offerings')
+        .select('teacher_id')
+        .eq('offering_id', sub.OfferingID)
+        .maybeSingle();
+
+      await this.client
+        .from('class_meetings')
+        .upsert(
+          {
+            offering_id: sub.OfferingID,
+            meeting_date: sub.SessionDate,
+            scheduled_teacher_id: offRow?.teacher_id ?? null,
+            assigned_substitute_teacher_id: sub.TeacherID || null,
+            handoff_notes: sub.Notes?.trim() || null,
+          },
+          { onConflict: 'offering_id,meeting_date' },
+        );
 
       return {
         success: true,
@@ -3433,12 +3460,27 @@ class SupabaseService {
 
   async removeClassSessionSubstitute(substituteId: number): Promise<ApiResponse<{ success: boolean }>> {
     try {
+      const { data: existingSub } = await this.client
+        .from('class_session_substitutes')
+        .select('offering_id, session_date')
+        .eq('substitute_id', substituteId)
+        .maybeSingle();
+
       const { error } = await this.client
         .from('class_session_substitutes')
         .delete()
         .eq('substitute_id', substituteId);
 
       if (error) throw error;
+
+      if (existingSub?.offering_id && existingSub?.session_date) {
+        await this.client
+          .from('class_meetings')
+          .update({ assigned_substitute_teacher_id: null })
+          .eq('offering_id', existingSub.offering_id)
+          .eq('meeting_date', String(existingSub.session_date).split('T')[0]);
+      }
+
       return { success: true, data: { success: true } };
     } catch (error) {
       console.error('Error removing class session substitute:', error);
@@ -3675,42 +3717,32 @@ class SupabaseService {
 
       if (offErr) throw offErr;
 
-      // 2. Fetch session substitutes
-      const { data: substitutes, error: subErr } = await this.client
-        .from('class_session_substitutes')
-        .select('*')
-        .order('session_date', { ascending: false });
+      // 2. Fetch confirmed/tracked class meetings & teacher directory
+      const [meetingsRes, teachersRes, subsRes] = await Promise.all([
+        this.client
+          .from('class_meetings')
+          .select('*')
+          .order('meeting_date', { ascending: false }),
+        this.client
+          .from('teachers')
+          .select('teacher_id, personnel_id, personnel(first_name, last_name)'),
+        this.client
+          .from('class_session_substitutes')
+          .select('*')
+          .order('session_date', { ascending: false }),
+      ]);
 
-      if (subErr) throw subErr;
-
-      // 3. Fetch unique attendance dates per offering (to know actual sessions held)
-      const { data: attendanceDates, error: attErr } = await this.client
-        .from('class_attendance')
-        .select('class_date, student_enrollments!inner(offering_id)')
-        .order('class_date', { ascending: false });
-
-      if (attErr) throw attErr;
-
-      // Map session dates per offering
-      const sessionsByOffering = new Map<number, Set<string>>();
-      (attendanceDates || []).forEach((row: any) => {
-        const offId = row.student_enrollments?.offering_id;
-        const dt = String(row.class_date || '').split('T')[0];
-        if (offId && dt) {
-          if (!sessionsByOffering.has(offId)) sessionsByOffering.set(offId, new Set());
-          sessionsByOffering.get(offId)!.add(dt);
-        }
-      });
+      if (meetingsRes.error) throw meetingsRes.error;
+      if (teachersRes.error) throw teachersRes.error;
+      if (subsRes.error) throw subsRes.error;
 
       return {
         success: true,
         data: {
           offerings: offerings || [],
-          substitutes: substitutes || [],
-          sessionsByOffering: Array.from(sessionsByOffering.entries()).map(([offeringId, dates]) => ({
-            offeringId,
-            dates: Array.from(dates),
-          })),
+          meetings: meetingsRes.data || [],
+          teachers: teachersRes.data || [],
+          substitutes: subsRes.data || [],
         },
       };
     } catch (error) {

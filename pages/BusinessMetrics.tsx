@@ -30,6 +30,7 @@ export const BusinessMetrics: React.FC<BusinessMetricsProps> = ({
     return d.toISOString().split('T')[0];
   });
   const [selectedTeacherFilter, setSelectedTeacherFilter] = useState<string>('all');
+  const [selectedOfferingFilter, setSelectedOfferingFilter] = useState<string>('all');
   const [activeTab, setActiveTab] = useState<'teaching' | 'overview' | 'stage_analytics'>(initialTab || 'teaching');
   const [stageAnalytics, setStageAnalytics] = useState<any>(null);
 
@@ -74,27 +75,46 @@ export const BusinessMetrics: React.FC<BusinessMetricsProps> = ({
     loadData();
   }, []);
 
-  // Compute instructor teaching log breakdown for the selected pay/time period
+  // Compute payroll-ready instructor teaching breakdown from confirmed class_meetings
   const teachingBreakdown = useMemo(() => {
-    if (!teachingHistory) return { instructorSummaries: [], sessionEvents: [], allInstructors: [] };
+    if (!teachingHistory) return { instructorSummaries: [], sessionEvents: [], allInstructors: [], offeringOptions: [] };
 
     const offerings = teachingHistory.offerings || [];
-    const substitutes = teachingHistory.substitutes || [];
-    const sessionsByOfferingMap = new Map<number, string[]>();
-    (teachingHistory.sessionsByOffering || []).forEach((item: any) => {
-      sessionsByOfferingMap.set(item.offeringId, item.dates);
+    const meetings = teachingHistory.meetings || [];
+    const teachers = teachingHistory.teachers || [];
+
+    const teacherNameById = new Map<number, string>();
+    teachers.forEach((t: any) => {
+      const p = Array.isArray(t.personnel) ? t.personnel[0] : t.personnel;
+      const name = p ? `${p.first_name || ''} ${p.last_name || ''}`.trim() : '';
+      if (name) teacherNameById.set(Number(t.teacher_id), name);
     });
 
-    // Map all unique session events occurring in the date window
-    // A session event has: date, offeringId, levelName, assignedTeacherId, assignedTeacherName, actualTeacherId, actualTeacherName, isSub, subNotes
+    const offeringById = new Map<number, any>();
+    const offeringOptions: Array<{ offeringId: number; label: string; startDate: string; endDate: string }> = [];
+    offerings.forEach((off: any) => {
+      offeringById.set(Number(off.offering_id), off);
+      const levelName = off.class_levels?.level_name || `Class #${off.offering_id}`;
+      const sd = String(off.start_date || '').split('T')[0];
+      const ed = String(off.end_date || '').split('T')[0];
+      offeringOptions.push({
+        offeringId: Number(off.offering_id),
+        label: `${levelName} (${sd || 'TBD'} – ${ed || 'TBD'})`,
+        startDate: sd,
+        endDate: ed,
+      });
+    });
+
     const events: Array<{
       date: string;
       offeringId: number;
       levelName: string;
+      cycleLabel: string;
       primaryTeacherName: string;
       actualTeacherName: string;
-      actualPersonnelId: number;
       isSub: boolean;
+      confirmed: boolean;
+      meetingStatus: string;
       subNotes?: string;
     }> = [];
 
@@ -119,68 +139,72 @@ export const BusinessMetrics: React.FC<BusinessMetricsProps> = ({
       return instructorMap.get(name)!;
     };
 
-    // 1. Process all offerings with recorded attendance session dates
-    offerings.forEach((off: any) => {
-      const offId = off.offering_id;
-      const levelName = off.class_levels?.level_name || 'Class';
-      const teacherInfo = off.teachers?.personnel;
-      const primaryTeacherName = teacherInfo
-        ? `${teacherInfo.first_name || ''} ${teacherInfo.last_name || ''}`.trim()
+    meetings.forEach((m: any) => {
+      const offId = Number(m.offering_id);
+      const off = offeringById.get(offId);
+      const sessionDate = String(m.meeting_date || '').split('T')[0];
+      if (!sessionDate) return;
+
+      if (selectedOfferingFilter !== 'all') {
+        if (offId !== Number(selectedOfferingFilter)) return;
+      } else {
+        if (sessionDate < startDate || sessionDate > endDate) return;
+      }
+
+      const levelName = off?.class_levels?.level_name || `Class #${offId}`;
+      const sd = String(off?.start_date || '').split('T')[0];
+      const ed = String(off?.end_date || '').split('T')[0];
+      const cycleLabel = `${sd || 'TBD'} – ${ed || 'TBD'}`;
+
+      const offTeacherInfo = off?.teachers?.personnel;
+      const fallbackPrimary = offTeacherInfo
+        ? `${offTeacherInfo.first_name || ''} ${offTeacherInfo.last_name || ''}`.trim()
         : 'Unassigned';
+      const primaryTeacherName = m.scheduled_teacher_id
+        ? (teacherNameById.get(Number(m.scheduled_teacher_id)) || fallbackPrimary)
+        : fallbackPrimary;
 
-      const dates = sessionsByOfferingMap.get(offId) || [];
+      const status = String(m.meeting_status || 'scheduled');
+      const isCancelledOrRescheduled = status === 'cancelled' || status === 'rescheduled';
+      const confirmed = Boolean(m.teaching_confirmed) && !isCancelledOrRescheduled;
 
-      // If no explicit attendance rows yet, but class is in range, consider scheduled dates
-      const datesToProcess = dates.length > 0 ? dates : (off.start_date ? [String(off.start_date).split('T')[0]] : []);
+      const actualTeacherName = confirmed && m.actual_teacher_id
+        ? (teacherNameById.get(Number(m.actual_teacher_id)) || primaryTeacherName)
+        : m.assigned_substitute_teacher_id
+          ? (teacherNameById.get(Number(m.assigned_substitute_teacher_id)) || 'Substitute (Pending)')
+          : primaryTeacherName;
 
-      datesToProcess.forEach((sessionDate: string) => {
-        if (sessionDate >= startDate && sessionDate <= endDate) {
-          // Check if there were substitutes on this session date
-          const subsOnDate = substitutes.filter(
-            (s: any) => s.offering_id === offId && String(s.session_date).split('T')[0] === sessionDate
-          );
+      const isSub = Boolean(m.is_substitute_taught) || (Boolean(m.assigned_substitute_teacher_id) && !confirmed);
 
-          if (subsOnDate.length > 0) {
-            // Substitutes covered this class
-            subsOnDate.forEach((sub: any) => {
-              const subName = sub.substitute_name || 'Substitute';
-              events.push({
-                date: sessionDate,
-                offeringId: offId,
-                levelName,
-                primaryTeacherName,
-                actualTeacherName: subName,
-                actualPersonnelId: sub.personnel_id,
-                isSub: true,
-                subNotes: sub.notes,
-              });
-
-              const rec = getOrInitInstructor(subName);
-              rec.subbedClassesCount += 1;
-              rec.totalTaughtCount += 1;
-              rec.sessions.push({ date: sessionDate, levelName, isSub: true, notes: sub.notes });
-            });
-          } else {
-            // Regular instructor taught
-            events.push({
-              date: sessionDate,
-              offeringId: offId,
-              levelName,
-              primaryTeacherName,
-              actualTeacherName: primaryTeacherName,
-              actualPersonnelId: off.teachers?.personnel_id || 0,
-              isSub: false,
-            });
-
-            if (primaryTeacherName !== 'Unassigned') {
-              const rec = getOrInitInstructor(primaryTeacherName);
-              rec.regularClassesCount += 1;
-              rec.totalTaughtCount += 1;
-              rec.sessions.push({ date: sessionDate, levelName, isSub: false });
-            }
-          }
-        }
+      events.push({
+        date: sessionDate,
+        offeringId: offId,
+        levelName,
+        cycleLabel,
+        primaryTeacherName,
+        actualTeacherName,
+        isSub,
+        confirmed,
+        meetingStatus: status,
+        subNotes: m.sub_update_notes || m.handoff_notes || undefined,
       });
+
+      // Only confirmed, non-cancelled/rescheduled meetings count toward pay totals
+      if (confirmed && actualTeacherName !== 'Unassigned') {
+        const rec = getOrInitInstructor(actualTeacherName);
+        if (m.is_substitute_taught) {
+          rec.subbedClassesCount += 1;
+        } else {
+          rec.regularClassesCount += 1;
+        }
+        rec.totalTaughtCount += 1;
+        rec.sessions.push({
+          date: sessionDate,
+          levelName,
+          isSub: Boolean(m.is_substitute_taught),
+          notes: m.sub_update_notes || undefined,
+        });
+      }
     });
 
     events.sort((a, b) => b.date.localeCompare(a.date));
@@ -191,8 +215,8 @@ export const BusinessMetrics: React.FC<BusinessMetricsProps> = ({
 
     const allInstructors = Array.from(instructorMap.keys()).sort((a, b) => a.localeCompare(b));
 
-    return { instructorSummaries, sessionEvents: events, allInstructors };
-  }, [teachingHistory, startDate, endDate]);
+    return { instructorSummaries, sessionEvents: events, allInstructors, offeringOptions };
+  }, [teachingHistory, startDate, endDate, selectedOfferingFilter]);
 
   const filteredSessionEvents = useMemo(() => {
     if (selectedTeacherFilter === 'all') return teachingBreakdown.sessionEvents;
@@ -283,6 +307,22 @@ export const BusinessMetrics: React.FC<BusinessMetricsProps> = ({
                 onChange={(e) => setEndDate(e.target.value)}
                 className="text-xs border border-gray-300 rounded-lg px-2.5 py-1.5 focus:ring-2 focus:ring-primary-400 outline-none"
               />
+            </div>
+
+            <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+              <label className="text-xs font-semibold text-gray-700">Class Cycle:</label>
+              <select
+                value={selectedOfferingFilter}
+                onChange={(e) => setSelectedOfferingFilter(e.target.value)}
+                className="text-xs border border-gray-300 rounded-lg px-2.5 py-1.5 flex-1 bg-white focus:ring-2 focus:ring-primary-400 outline-none"
+              >
+                <option value="all">Use Date Range Above</option>
+                {teachingBreakdown.offeringOptions.map((opt) => (
+                  <option key={opt.offeringId} value={String(opt.offeringId)}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="flex items-center gap-2 flex-1 min-w-[200px]">
@@ -427,13 +467,25 @@ export const BusinessMetrics: React.FC<BusinessMetricsProps> = ({
                         <td className="px-4 py-2.5 font-semibold text-gray-900">{evt.levelName}</td>
                         <td className="px-4 py-2.5 font-bold text-gray-900">{evt.actualTeacherName}</td>
                         <td className="px-4 py-2.5">
-                          {evt.isSub ? (
+                          {!evt.confirmed ? (
+                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                              evt.meetingStatus === 'cancelled' || evt.meetingStatus === 'rescheduled'
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : 'bg-gray-100 text-gray-600 border-gray-200'
+                            }`}>
+                              {evt.meetingStatus === 'cancelled'
+                                ? 'Cancelled (Not Counted)'
+                                : evt.meetingStatus === 'rescheduled'
+                                  ? 'Rescheduled (Not Counted)'
+                                  : 'Unconfirmed (Not Counted)'}
+                            </span>
+                          ) : evt.isSub ? (
                             <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
                               🔄 Substituted (Primary: {evt.primaryTeacherName})
                             </span>
                           ) : (
                             <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-100 text-emerald-800">
-                              Regular Primary
+                              ✓ Regular Primary
                             </span>
                           )}
                         </td>
