@@ -140,6 +140,15 @@ export const Shows: React.FC<ShowsProps> = ({
         }
       } else {
         setShows(response.data);
+        setSelectedShow((prev) => {
+          if (!prev) return prev;
+          const updated = response.data!.find((s) => s.ShowID === prev.ShowID);
+          if (!updated) {
+            setShowManagementOpen(false);
+            return null;
+          }
+          return updated;
+        });
       }
     } catch (error) {
       console.error('Error loading shows:', error);
@@ -393,9 +402,11 @@ export const Shows: React.FC<ShowsProps> = ({
   });
 
   const visibleLimit = visibleShowCount === 'all' ? Number.MAX_SAFE_INTEGER : visibleShowCount;
-  const filteredJtfShows = sortByMostRecent(filteredShows.filter(show => getProgramCategory(show) === 'jtf_presents')).slice(0, showPastShows ? Number.MAX_SAFE_INTEGER : visibleLimit);
-  const filteredStudentShows = sortByMostRecent(filteredShows.filter(show => getProgramCategory(show) === 'student_show')).slice(0, showPastShows ? Number.MAX_SAFE_INTEGER : visibleLimit);
-  const filteredStandardShows = sortByMostRecent(filteredShows.filter(show => getProgramCategory(show) === 'standard')).slice(0, showPastShows ? Number.MAX_SAFE_INTEGER : visibleLimit);
+  const effectiveLimit = showPastShows ? Number.MAX_SAFE_INTEGER : visibleLimit;
+  const filteredJtfShows = sortByMostRecent(filteredShows.filter(show => getProgramCategory(show) === 'jtf_presents')).slice(0, effectiveLimit);
+  const filteredStudentShows = sortByMostRecent(filteredShows.filter(show => getProgramCategory(show) === 'student_show')).slice(0, effectiveLimit);
+  const filteredStandardShows = sortByMostRecent(filteredShows.filter(show => getProgramCategory(show) === 'standard')).slice(0, effectiveLimit);
+  const displayedCategoryShows = sortByMostRecent(filteredShows).slice(0, effectiveLimit);
 
   const handleManageCast = (show: ShowWithDetails) => {
     setSelectedShow(show);
@@ -970,7 +981,7 @@ export const Shows: React.FC<ShowsProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
-          {filteredShows.map((show) => (
+          {displayedCategoryShows.map((show) => (
             <ShowCard
               key={show.ShowID}
               show={show}
@@ -1001,8 +1012,7 @@ export const Shows: React.FC<ShowsProps> = ({
           show={selectedShow}
           onClose={() => setShowManagementOpen(false)}
           onSaved={() => {
-            setShowManagementOpen(false);
-            loadShows();
+            void loadShows();
           }}
         />
       )}

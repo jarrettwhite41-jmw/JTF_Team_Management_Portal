@@ -100,7 +100,8 @@ const App: React.FC = () => {
   const [accessDenied, setAccessDenied] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(() =>
-    typeof window !== 'undefined' && window.location.hash.includes('type=recovery')
+    typeof window !== 'undefined' &&
+    (window.location.hash.includes('type=recovery') || window.location.search.includes('type=recovery'))
   );
   const [recoveryPassword, setRecoveryPassword] = useState('');
   const [recoveryConfirm, setRecoveryConfirm] = useState('');
@@ -432,8 +433,8 @@ const App: React.FC = () => {
             setIsPasswordRecovery(false);
             setRecoveryPassword('');
             setRecoveryConfirm('');
-            if (typeof window !== 'undefined' && window.location.hash.includes('type=recovery')) {
-              window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+            if (typeof window !== 'undefined' && (window.location.hash.includes('type=recovery') || window.location.search.includes('type=recovery'))) {
+              window.history.replaceState(window.history.state, '', window.location.pathname);
             }
           }}
         >

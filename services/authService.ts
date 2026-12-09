@@ -55,7 +55,7 @@ class AuthService {
       return { success: true };
     }
 
-    const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const redirectTo = typeof window !== 'undefined' ? `${window.location.origin}/?type=recovery` : undefined;
     const { error } = await supabase.auth.resetPasswordForEmail(
       normalized,
       redirectTo ? { redirectTo } : undefined,

@@ -35,6 +35,13 @@ interface RoomOption {
   RoomName: string;
 }
 
+interface CastMemberOption {
+  PersonnelID: number;
+  FirstName: string;
+  LastName: string;
+  FullName?: string;
+}
+
 const emptyForm = {
   ShowDate: '',
   ShowTime: '21:00',
@@ -63,6 +70,7 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, defa
   const [form, setForm] = useState(emptyForm);
   const [showTypes, setShowTypes] = useState<ShowTypeOption[]>([]);
   const [directors, setDirectors] = useState<DirectorOption[]>([]);
+  const [castMembers, setCastMembers] = useState<CastMemberOption[]>([]);
   const [rooms, setRooms] = useState<RoomOption[]>([]);
   const [classOfferings, setClassOfferings] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -96,11 +104,12 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, defa
     const loadOptions = async () => {
       setIsLoading(true);
       try {
-        const [showTypesResponse, directorsResponse, roomsResponse, classesResponse] = await Promise.all([
+        const [showTypesResponse, directorsResponse, roomsResponse, classesResponse, castResponse] = await Promise.all([
           gasService.getAllShowTypes(),
           gasService.getAllDirectors(),
           gasService.getAllRooms(),
           gasService.getAllClassOfferings(),
+          gasService.getAllCastMembers(),
         ]);
 
         if (showTypesResponse.success) {
@@ -123,6 +132,13 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, defa
 
         if (classesResponse.success) {
           setClassOfferings(classesResponse.data || []);
+        }
+
+        if (castResponse.success) {
+          const rawCast = Array.isArray(castResponse.data)
+            ? castResponse.data
+            : (castResponse.data as { data?: CastMemberOption[] } | null)?.data || [];
+          setCastMembers(rawCast);
         }
       } finally {
         setIsLoading(false);
@@ -206,11 +222,25 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, defa
     setMessage(null);
 
     try {
+      let resolvedDirectorId: number | null = null;
+      if (form.DirectorID) {
+        if (form.DirectorID.startsWith('cast:')) {
+          const personnelId = Number(form.DirectorID.slice(5));
+          const dirRes = await gasService.addPersonAsDirector(personnelId);
+          if (!dirRes.success || !dirRes.data?.DirectorID) {
+            throw new Error(toErrorText(dirRes.error) || 'Unable to assign cast member as director');
+          }
+          resolvedDirectorId = Number(dirRes.data.DirectorID);
+        } else {
+          resolvedDirectorId = Number(form.DirectorID);
+        }
+      }
+
       const payload: Omit<ShowInformation, 'ShowID'> = {
         ShowDate: form.ShowDate,
         ShowTime: form.ShowTime,
         ShowTypeID: Number(form.ShowTypeID),
-        DirectorID: form.DirectorID ? Number(form.DirectorID) : null,
+        DirectorID: resolvedDirectorId,
         Venue: form.Venue.trim(),
         Status: form.Status,
         ProgramCategory: form.ProgramCategory,
@@ -357,6 +387,19 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, defa
                         {director.FirstName} {director.LastName}
                       </option>
                     ))}
+                    {form.ProgramCategory === 'jtf_presents' &&
+                      castMembers
+                        .filter(member => !directors.some(d => Number(d.PersonnelID) === Number(member.PersonnelID)))
+                        .sort((a, b) => {
+                          const nameA = (a.FullName || `${a.FirstName} ${a.LastName}`).trim();
+                          const nameB = (b.FullName || `${b.FirstName} ${b.LastName}`).trim();
+                          return nameA.localeCompare(nameB);
+                        })
+                        .map(member => (
+                          <option key={`cast-dir-${member.PersonnelID}`} value={`cast:${member.PersonnelID}`}>
+                            {(member.FullName || `${member.FirstName} ${member.LastName}`).trim()} (Cast)
+                          </option>
+                        ))}
                   </select>
                 </div>
                 <div>
