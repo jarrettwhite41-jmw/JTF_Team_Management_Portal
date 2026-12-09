@@ -21,6 +21,7 @@ export interface ShowInformation {
   ShowTime: string;
   ShowTypeID: number;
   DirectorID: number | null;
+  GuestDirectorPersonnelID?: number | null;
   Venue: string;
   Status: 'Scheduled' | 'Canceled';
   CastSignupEnabled?: boolean;

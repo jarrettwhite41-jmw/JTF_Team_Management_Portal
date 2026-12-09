@@ -156,7 +156,11 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, defa
         ShowDate: toDateInputValue(show.ShowDate),
         ShowTime: show.ShowTime || '21:00',
         ShowTypeID: String(show.ShowTypeID || ''),
-        DirectorID: String(show.DirectorID || ''),
+        DirectorID: show.DirectorID
+          ? String(show.DirectorID)
+          : show.GuestDirectorPersonnelID
+          ? `cast:${show.GuestDirectorPersonnelID}`
+          : '',
         Venue: show.Venue || '',
         Status: show.Status || 'Scheduled',
         ProgramCategory: show.ProgramCategory === 'jtf_presents'
@@ -223,16 +227,14 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, defa
 
     try {
       let resolvedDirectorId: number | null = null;
+      let resolvedGuestDirectorPersonnelId: number | null = null;
       if (form.DirectorID) {
         if (form.DirectorID.startsWith('cast:')) {
-          const personnelId = Number(form.DirectorID.slice(5));
-          const dirRes = await gasService.addPersonAsDirector(personnelId);
-          if (!dirRes.success || !dirRes.data?.DirectorID) {
-            throw new Error(toErrorText(dirRes.error) || 'Unable to assign cast member as director');
+          if (form.ProgramCategory === 'jtf_presents') {
+            resolvedGuestDirectorPersonnelId = Number(form.DirectorID.slice(5)) || null;
           }
-          resolvedDirectorId = Number(dirRes.data.DirectorID);
         } else {
-          resolvedDirectorId = Number(form.DirectorID);
+          resolvedDirectorId = Number(form.DirectorID) || null;
         }
       }
 
@@ -241,6 +243,7 @@ export const ShowEditModal: React.FC<ShowEditModalProps> = ({ isOpen, show, defa
         ShowTime: form.ShowTime,
         ShowTypeID: Number(form.ShowTypeID),
         DirectorID: resolvedDirectorId,
+        GuestDirectorPersonnelID: resolvedGuestDirectorPersonnelId,
         Venue: form.Venue.trim(),
         Status: form.Status,
         ProgramCategory: form.ProgramCategory,

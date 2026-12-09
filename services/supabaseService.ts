@@ -1914,6 +1914,7 @@ class SupabaseService {
         ShowTime: show.show_time,
         ShowTypeID: show.show_type_id,
         DirectorID: show.director_id,
+        GuestDirectorPersonnelID: show.guest_director_personnel_id ? Number(show.guest_director_personnel_id) : null,
         Venue: show.venue,
         Status: show.status,
         ProgramCategory: this.normalizeProgramCategory(show.program_category),
@@ -1969,6 +1970,25 @@ class SupabaseService {
         });
       }
 
+      const guestDirectorPersonnelIds = Array.from(
+        new Set(
+          (data || [])
+            .map((show: any) => Number(show.guest_director_personnel_id))
+            .filter((id: number) => Number.isFinite(id) && id > 0)
+        )
+      );
+      const guestDirectorNameByPersonnelId = new Map<number, string>();
+      if (guestDirectorPersonnelIds.length > 0) {
+        const { data: guestPeople } = await this.client
+          .from('personnel')
+          .select('personnel_id, first_name, last_name')
+          .in('personnel_id', guestDirectorPersonnelIds);
+        (guestPeople || []).forEach((p: any) => {
+          const name = `${p.first_name || ''} ${p.last_name || ''}`.trim();
+          if (name) guestDirectorNameByPersonnelId.set(Number(p.personnel_id), name);
+        });
+      }
+
       const transformed = data?.map((show: any) => {
           const castMembers = (show.show_performances || [])
             .map((perf: any) => {
@@ -2020,6 +2040,7 @@ class SupabaseService {
           ShowTime: show.show_time,
           ShowTypeID: show.show_type_id,
           DirectorID: show.director_id,
+          GuestDirectorPersonnelID: show.guest_director_personnel_id ? Number(show.guest_director_personnel_id) : null,
           Venue: show.venue,
           Status: show.status,
           ShowTypeName: show.show_types?.show_type_name || '',
@@ -2033,6 +2054,8 @@ class SupabaseService {
             : null,
           DirectorName: show.directors?.personnel
             ? `${show.directors.personnel.first_name || ''} ${show.directors.personnel.last_name || ''}`.trim()
+            : show.guest_director_personnel_id
+            ? (guestDirectorNameByPersonnelId.get(Number(show.guest_director_personnel_id)) || '')
             : '',
           CastMembers: castMembers,
           CrewMembers: crewMembers,
@@ -2052,6 +2075,10 @@ class SupabaseService {
     try {
       const parsedDirectorId = Number(show.DirectorID);
       const directorId = Number.isFinite(parsedDirectorId) && parsedDirectorId > 0 ? parsedDirectorId : null;
+      const parsedGuestDirectorPersonnelId = Number(show.GuestDirectorPersonnelID);
+      const guestDirectorPersonnelId = category === 'jtf_presents' && !directorId && Number.isFinite(parsedGuestDirectorPersonnelId) && parsedGuestDirectorPersonnelId > 0
+        ? parsedGuestDirectorPersonnelId
+        : null;
       const category = this.normalizeProgramCategory(show.ProgramCategory, undefined);
       const workflowProfile = this.normalizeWorkflowProfile(show.WorkflowProfile, category);
 
@@ -2065,6 +2092,7 @@ class SupabaseService {
         show_time: show.ShowTime,
         show_type_id: show.ShowTypeID,
         director_id: directorId,
+        guest_director_personnel_id: guestDirectorPersonnelId,
         venue: show.Venue,
         status: show.Status,
         program_category: category,
@@ -2111,12 +2139,37 @@ class SupabaseService {
       // Automatically include the assigned director in show_performances (directors play in their shows by default)
       if (directorId && data?.show_id) {
         await this.ensureDirectorInShowPerformances(Number(data.show_id), directorId);
+      } else if (guestDirectorPersonnelId && data?.show_id) {
+        await this.ensurePersonnelInShowPerformances(Number(data.show_id), guestDirectorPersonnelId);
       }
 
       return { success: true, data };
     } catch (error) {
       console.error('Error creating show:', error);
       return { success: false, error: error.toString() };
+    }
+  }
+
+  private async ensurePersonnelInShowPerformances(showId: number, personnelId: number): Promise<void> {
+    try {
+      const { data: existingPerf } = await this.client
+        .from('show_performances')
+        .select('performance_id')
+        .eq('show_id', showId)
+        .eq('personnel_id', personnelId)
+        .maybeSingle();
+
+      if (!existingPerf) {
+        await this.client
+          .from('show_performances')
+          .insert([{
+            show_id: showId,
+            personnel_id: personnelId,
+            role: 'Director / On-Stage Player',
+          }]);
+      }
+    } catch (err) {
+      console.warn('Could not auto-sync director into show_performances:', err);
     }
   }
 
@@ -2131,22 +2184,7 @@ class SupabaseService {
       const directorPersonnelId = Number(dirRow?.personnel_id);
       if (!Number.isFinite(directorPersonnelId) || directorPersonnelId <= 0) return;
 
-      const { data: existingPerf } = await this.client
-        .from('show_performances')
-        .select('performance_id')
-        .eq('show_id', showId)
-        .eq('personnel_id', directorPersonnelId)
-        .maybeSingle();
-
-      if (!existingPerf) {
-        await this.client
-          .from('show_performances')
-          .insert([{
-            show_id: showId,
-            personnel_id: directorPersonnelId,
-            role: 'Director / On-Stage Player',
-          }]);
-      }
+      await this.ensurePersonnelInShowPerformances(showId, directorPersonnelId);
     } catch (err) {
       console.warn('Could not auto-sync director into show_performances:', err);
     }
@@ -2450,6 +2488,10 @@ class SupabaseService {
         const parsedDirectorId = Number(show.DirectorID as number | null);
         updates.director_id = Number.isFinite(parsedDirectorId) && parsedDirectorId > 0 ? parsedDirectorId : null;
       }
+      if ('GuestDirectorPersonnelID' in show) {
+        const parsedGuestId = Number(show.GuestDirectorPersonnelID as number | null);
+        updates.guest_director_personnel_id = Number.isFinite(parsedGuestId) && parsedGuestId > 0 ? parsedGuestId : null;
+      }
       if (show.Venue) updates.venue = show.Venue;
       if (show.Status) updates.status = show.Status;
       if (show.ProgramCategory) {
@@ -2502,6 +2544,8 @@ class SupabaseService {
 
       if (updates.director_id) {
         await this.ensureDirectorInShowPerformances(showId, Number(updates.director_id));
+      } else if (updates.guest_director_personnel_id) {
+        await this.ensurePersonnelInShowPerformances(showId, Number(updates.guest_director_personnel_id));
       }
 
       return { success: true, data };
