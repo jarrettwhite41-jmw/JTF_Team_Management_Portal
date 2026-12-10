@@ -1486,9 +1486,22 @@ class SupabaseService {
         redirectTo: redirect.url,
       };
 
+      let { data: sessionData } = await this.client.auth.getSession();
+      let accessToken = sessionData.session?.access_token;
+      if (!accessToken) {
+        const refreshed = await this.client.auth.refreshSession();
+        accessToken = refreshed.data.session?.access_token;
+      }
+      if (!accessToken) {
+        return { success: false, error: 'Your session expired. Please sign out and sign back in.' };
+      }
+
       const { data, error } = await this.client.functions.invoke<PortalCredentialProvisionResult>(
         'provision-portal-user',
-        { body: payload },
+        {
+          body: payload,
+          headers: { Authorization: `Bearer ${accessToken}` },
+        },
       );
 
       if (error) throw error;

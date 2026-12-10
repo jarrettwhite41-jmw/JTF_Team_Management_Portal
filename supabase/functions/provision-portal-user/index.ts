@@ -100,18 +100,17 @@ Deno.serve(async (req) => {
     });
   }
 
-  const authClient = createClient(supabaseUrl, anonKey, {
-    global: {
-      headers: { Authorization: authHeader },
-    },
-  });
-
   const serviceClient = createClient(supabaseUrl, serviceRoleKey);
+  const jwt = authHeader.replace(/^Bearer\s+/i, '').trim();
+
+  if (!jwt) {
+    return json(401, { error: 'Missing bearer token.' });
+  }
 
   const {
     data: { user: callerUser },
     error: callerError,
-  } = await authClient.auth.getUser();
+  } = await serviceClient.auth.getUser(jwt);
 
   if (callerError || !callerUser) {
     return json(401, { error: 'Caller is not authenticated.' });
