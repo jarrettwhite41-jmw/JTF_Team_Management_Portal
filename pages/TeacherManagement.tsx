@@ -34,7 +34,9 @@ export const TeacherManagement: React.FC<TeacherManagementProps> = ({ onNavigate
   const [nameSort, setNameSort] = useState<'az' | 'za'>('az');
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [selectedPersonnelId, setSelectedPersonnelId] = useState('');
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [castSearchTerm, setCastSearchTerm] = useState('');
+  const [selectedPersonnelIds, setSelectedPersonnelIds] = useState<number[]>([]);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -76,20 +78,52 @@ export const TeacherManagement: React.FC<TeacherManagementProps> = ({ onNavigate
     }
   };
 
-  const handleAddTeacher = async () => {
-    if (!selectedPersonnelId) return;
+  const handleOpenAddModal = () => {
+    setCastSearchTerm('');
+    setSelectedPersonnelIds([]);
+    setIsAddModalOpen(true);
+  };
+
+  const toggleSelectPersonnel = (personnelId: number) => {
+    setSelectedPersonnelIds((prev) =>
+      prev.includes(personnelId)
+        ? prev.filter((id) => id !== personnelId)
+        : [...prev, personnelId]
+    );
+  };
+
+  const handleAddSelectedTeachers = async () => {
+    if (selectedPersonnelIds.length === 0) return;
     setIsSubmitting(true);
+    let addedCount = 0;
+    const errors: string[] = [];
+
     try {
-      const response = await gasService.addPersonAsTeacher(Number(selectedPersonnelId));
-      if (response.success) {
-        setMessage({ type: 'success', text: 'Teacher added successfully.' });
-        setSelectedPersonnelId('');
+      for (const personnelId of selectedPersonnelIds) {
+        const response = await gasService.addPersonAsTeacher(personnelId);
+        if (response.success) {
+          addedCount += 1;
+        } else {
+          errors.push(response.error || `Failed to add personnel #${personnelId}`);
+        }
+      }
+
+      if (addedCount > 0) {
+        setMessage({
+          type: errors.length > 0 ? 'error' : 'success',
+          text:
+            errors.length > 0
+              ? `Added ${addedCount} instructor(s), with ${errors.length} error(s): ${errors[0]}`
+              : `Added ${addedCount} instructor${addedCount === 1 ? '' : 's'} successfully.`,
+        });
+        setIsAddModalOpen(false);
+        setSelectedPersonnelIds([]);
         await loadTeachers();
       } else {
-        setMessage({ type: 'error', text: response.error || 'Failed to add teacher.' });
+        setMessage({ type: 'error', text: errors[0] || 'Failed to add instructor(s).' });
       }
     } catch {
-      setMessage({ type: 'error', text: 'Error adding teacher.' });
+      setMessage({ type: 'error', text: 'Error adding instructor(s).' });
     } finally {
       setIsSubmitting(false);
     }
@@ -151,10 +185,24 @@ export const TeacherManagement: React.FC<TeacherManagementProps> = ({ onNavigate
 
   const availableCastMembers = useMemo(() => {
     const assignedPersonnelIds = new Set(teachers.map((teacher) => teacher.PersonnelID));
+    const query = castSearchTerm.trim().toLowerCase();
     return castMembers
-      .filter((member) => !assignedPersonnelIds.has(member.PersonnelID))
+      .filter((member) => {
+        if (assignedPersonnelIds.has(member.PersonnelID)) return false;
+        if (!query) return true;
+        const name = (member.FullName || `${member.FirstName} ${member.LastName}`).toLowerCase();
+        return name.includes(query) || (member.PrimaryEmail || '').toLowerCase().includes(query);
+      })
       .sort((a, b) => `${a.FirstName} ${a.LastName}`.localeCompare(`${b.FirstName} ${b.LastName}`, undefined, { sensitivity: 'base' }));
-  }, [castMembers, teachers]);
+  }, [castMembers, teachers, castSearchTerm]);
+
+  const toggleSelectAllAvailable = () => {
+    if (availableCastMembers.length > 0 && availableCastMembers.every((m) => selectedPersonnelIds.includes(m.PersonnelID))) {
+      setSelectedPersonnelIds([]);
+    } else {
+      setSelectedPersonnelIds(availableCastMembers.map((m) => m.PersonnelID));
+    }
+  };
 
   if (isLoading) {
     return <Loader text="Loading teachers..." />;
@@ -167,37 +215,20 @@ export const TeacherManagement: React.FC<TeacherManagementProps> = ({ onNavigate
           <h1 className="text-2xl font-bold text-gray-900">Teacher Management</h1>
           <p className="text-sm text-gray-600 mt-1">Teachers are cast members assigned to classes. Add or remove assignments here.</p>
         </div>
-        <button
-          onClick={() => onNavigate?.('cast')}
-          className="px-3 py-2 rounded-lg border border-gray-300 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
-        >
-          Go to Cast Management
-        </button>
-      </div>
-
-      <div className="bg-white rounded-lg shadow-sm border p-4 mb-4">
-        <h2 className="text-sm font-semibold text-gray-700 mb-3">Add Teacher (Cast Only)</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
-          <select
-            title="Select cast member to add as teacher"
-            value={selectedPersonnelId}
-            onChange={(event) => setSelectedPersonnelId(event.target.value)}
-            className="rounded-lg border border-gray-300 px-3 py-2"
-          >
-            <option value="">Select cast member</option>
-            {availableCastMembers.map((member) => (
-              <option key={member.CastMemberID} value={member.PersonnelID}>
-                {member.FullName || `${member.FirstName} ${member.LastName}`.trim()}
-              </option>
-            ))}
-          </select>
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={handleAddTeacher}
-            disabled={!selectedPersonnelId || isSubmitting}
-            className="w-full rounded-lg bg-primary-600 px-4 py-2 text-white hover:bg-primary-700 disabled:opacity-50 sm:w-auto"
+            onClick={() => onNavigate?.('cast')}
+            className="px-3 py-2 rounded-lg border border-gray-300 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
           >
-            {isSubmitting ? 'Saving...' : 'Add Teacher'}
+            Go to Cast Management
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenAddModal}
+            className="px-4 py-2 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 transition-colors"
+          >
+            + Add Instructor
           </button>
         </div>
       </div>
@@ -328,6 +359,102 @@ export const TeacherManagement: React.FC<TeacherManagementProps> = ({ onNavigate
           <div className="py-10 text-center text-gray-500">No teachers found.</div>
         )}
       </div>
+
+      {isAddModalOpen && (
+        <div
+          className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50"
+          onClick={() => setIsAddModalOpen(false)}
+        >
+          <div
+            className="portal-modal-panel bg-white rounded-lg p-6 max-w-lg w-full mx-4 max-h-[80vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-between items-center mb-4">
+              <h2 className="text-lg font-semibold text-gray-900">Add Instructors from Cast</h2>
+              <button
+                type="button"
+                onClick={() => setIsAddModalOpen(false)}
+                className="text-gray-400 hover:text-gray-600 text-xl"
+              >
+                ×
+              </button>
+            </div>
+
+            <input
+              type="text"
+              placeholder="Search cast members by name or email..."
+              value={castSearchTerm}
+              onChange={(e) => setCastSearchTerm(e.target.value)}
+              className="mb-2 w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-transparent"
+            />
+
+            {availableCastMembers.length > 0 && (
+              <div className="flex items-center justify-between mb-2 px-1">
+                <label className="flex items-center gap-2 text-sm text-gray-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={availableCastMembers.length > 0 && availableCastMembers.every((m) => selectedPersonnelIds.includes(m.PersonnelID))}
+                    onChange={toggleSelectAllAvailable}
+                    className="w-4 h-4 accent-primary-600"
+                  />
+                  Select all
+                </label>
+                {selectedPersonnelIds.length > 0 && (
+                  <span className="text-sm text-primary-700 font-medium">{selectedPersonnelIds.length} selected</span>
+                )}
+              </div>
+            )}
+
+            <div className="overflow-y-auto flex-1">
+              {availableCastMembers.length === 0 ? (
+                <p className="text-center text-gray-500 py-6">No matching cast members available.</p>
+              ) : (
+                availableCastMembers.map((member) => {
+                  const isChecked = selectedPersonnelIds.includes(member.PersonnelID);
+                  const displayName = member.FullName || `${member.FirstName} ${member.LastName}`.trim();
+                  return (
+                    <label
+                      key={member.CastMemberID}
+                      className={`flex items-center gap-3 p-3 mb-1 border rounded-lg cursor-pointer select-none transition-colors ${
+                        isChecked ? 'border-primary-400 bg-primary-50' : 'border-gray-200 hover:bg-gray-50'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleSelectPersonnel(member.PersonnelID)}
+                        className="w-4 h-4 accent-primary-600 flex-shrink-0"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <p className="font-medium text-gray-900">{displayName}</p>
+                        <p className="text-sm text-gray-500 truncate">{member.PrimaryEmail || 'No email'}</p>
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="mt-4 flex justify-between items-center">
+              <button
+                type="button"
+                onClick={() => setIsAddModalOpen(false)}
+                className="px-4 py-2 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleAddSelectedTeachers}
+                disabled={isSubmitting || selectedPersonnelIds.length === 0}
+                className="px-4 py-2 text-white bg-primary-600 rounded-lg hover:bg-primary-700 disabled:opacity-50 transition-colors font-medium"
+              >
+                {isSubmitting ? 'Adding...' : `Add ${selectedPersonnelIds.length > 0 ? selectedPersonnelIds.length + ' ' : ''}Selected`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
