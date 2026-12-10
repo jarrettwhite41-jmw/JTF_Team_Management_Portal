@@ -336,24 +336,44 @@ export const PortalAccess: React.FC = () => {
     setIsSaving(true);
     setMessage(null);
 
-    const result = await supabaseService.upsertPortalUserAccess({
-      personnelId: selectedPersonnelId ? Number(selectedPersonnelId) : null,
+    const personnelId = selectedPersonnelId ? Number(selectedPersonnelId) : null;
+    const provisionResult = await supabaseService.provisionPortalUserCredentials({
       loginEmail: trimmedEmail,
       portalName: manualPortalName,
       portalRole: manualPortalRole,
-      isActive: true,
+      useDefaultPassword: true,
+      onlyIfMissingUser: true,
+      sendResetEmail: false,
+      personnelId,
     });
 
-    if (!result.success) {
-      setMessage({ type: 'error', text: result.error || 'Failed to save portal access.' });
-      setIsSaving(false);
-      return;
+    if (!provisionResult.success || !provisionResult.data) {
+      // Fallback: still save the access row if provisioning fails (e.g. secret missing), and show warning
+      const result = await supabaseService.upsertPortalUserAccess({
+        personnelId,
+        loginEmail: trimmedEmail,
+        portalName: manualPortalName,
+        portalRole: manualPortalRole,
+        isActive: true,
+      });
+      if (!result.success) {
+        setMessage({ type: 'error', text: result.error || provisionResult.error || 'Failed to save portal access.' });
+        setIsSaving(false);
+        return;
+      }
+      setMessage({
+        type: 'error',
+        text: `Portal access saved for ${trimmedEmail}, but login account could not be auto-created: ${provisionResult.error || 'Unknown error'}.`,
+      });
+    } else {
+      setMessage({
+        type: 'success',
+        text: provisionResult.data.createdNewUser
+          ? `Portal access granted for ${trimmedEmail} on ${manualPortalName} portal (login created with default password).`
+          : `Portal access saved and linked for ${trimmedEmail} on ${manualPortalName} portal.`,
+      });
     }
 
-    setMessage({
-      type: 'success',
-      text: `Portal access saved for ${trimmedEmail} on ${manualPortalName} portal.`,
-    });
     setSelectedPersonnelId('');
     setPersonnelSearchTerm('');
     setLoginEmail('');
@@ -406,11 +426,24 @@ export const PortalAccess: React.FC = () => {
     const existing = person.AccessByPortal[portalFilter];
 
     if (existing) {
-      const result = await supabaseService.setPortalAccessActive(existing.AccessID, !existing.IsActive);
+      const nextActive = !existing.IsActive;
+      const result = await supabaseService.setPortalAccessActive(existing.AccessID, nextActive);
       if (!result.success) {
         setMessage({ type: 'error', text: result.error || 'Failed to update portal access.' });
         setIsSaving(false);
         return;
+      }
+
+      if (nextActive && !existing.AuthUserID) {
+        await supabaseService.provisionPortalUserCredentials({
+          loginEmail: person.Email,
+          portalName: portalFilter,
+          portalRole: existing.PortalRole,
+          useDefaultPassword: true,
+          onlyIfMissingUser: true,
+          sendResetEmail: false,
+          personnelId: person.PersonnelID,
+        });
       }
 
       setMessage({
@@ -422,23 +455,45 @@ export const PortalAccess: React.FC = () => {
       return;
     }
 
-    const insertResult = await supabaseService.upsertPortalUserAccess({
-      personnelId: person.PersonnelID,
+    const provisionResult = await supabaseService.provisionPortalUserCredentials({
       loginEmail: person.Email,
       portalName: portalFilter,
       portalRole: DEFAULT_ROLE_BY_PORTAL[portalFilter],
-      isActive: true,
+      useDefaultPassword: true,
+      onlyIfMissingUser: true,
+      sendResetEmail: false,
+      personnelId: person.PersonnelID,
     });
 
-    if (!insertResult.success) {
-      setMessage({ type: 'error', text: insertResult.error || 'Failed to grant portal access.' });
+    if (!provisionResult.success || !provisionResult.data) {
+      const insertResult = await supabaseService.upsertPortalUserAccess({
+        personnelId: person.PersonnelID,
+        loginEmail: person.Email,
+        portalName: portalFilter,
+        portalRole: DEFAULT_ROLE_BY_PORTAL[portalFilter],
+        isActive: true,
+      });
+
+      if (!insertResult.success) {
+        setMessage({ type: 'error', text: insertResult.error || provisionResult.error || 'Failed to grant portal access.' });
+        setIsSaving(false);
+        return;
+      }
+
+      setMessage({
+        type: 'error',
+        text: `${portalFilter} portal access granted for ${person.FullName}, but login account could not be auto-created: ${provisionResult.error || 'Unknown error'}.`,
+      });
+      await loadData();
       setIsSaving(false);
       return;
     }
 
     setMessage({
       type: 'success',
-      text: `${portalFilter} portal access granted for ${person.FullName}.`,
+      text: provisionResult.data.createdNewUser
+        ? `${portalFilter} portal access granted for ${person.FullName} (login created with default password).`
+        : `${portalFilter} portal access granted and linked for ${person.FullName}.`,
     });
     await loadData();
     setIsSaving(false);

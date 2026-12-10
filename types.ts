@@ -736,7 +736,9 @@ export interface PortalCredentialProvisionInput {
   portalRole?: PortalAccessRole;
   temporaryPassword?: string;
   useDefaultPassword?: boolean;
+  onlyIfMissingUser?: boolean;
   sendResetEmail?: boolean;
+  personnelId?: number | null;
 }
 
 export interface PortalCredentialProvisionResult {

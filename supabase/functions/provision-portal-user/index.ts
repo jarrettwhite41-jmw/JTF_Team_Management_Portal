@@ -15,6 +15,7 @@ interface ProvisionRequest {
   portalRole?: PortalRole;
   temporaryPassword?: string;
   useDefaultPassword?: boolean;
+  onlyIfMissingUser?: boolean;
   sendResetEmail?: boolean;
   redirectTo?: string;
   personnelId?: number | null;
@@ -77,6 +78,7 @@ Deno.serve(async (req) => {
   const loginEmail = String(body.loginEmail || '').trim().toLowerCase();
   const portalName = body.portalName;
   const useDefaultPassword = body.useDefaultPassword === true;
+  const onlyIfMissingUser = body.onlyIfMissingUser === true;
   const temporaryPassword = String(body.temporaryPassword || '');
   const redirectTo = isValidRedirectUrl(body.redirectTo) ? body.redirectTo : undefined;
   const sendResetEmail = body.sendResetEmail !== false;
@@ -184,25 +186,28 @@ Deno.serve(async (req) => {
     let createdNewUser = false;
 
     if (existingUser) {
-      const { error } = await serviceClient.auth.admin.updateUserById(existingUser.id, {
-        password: passwordToApply,
-        email: loginEmail, // Also update email if needed
-        email_confirm: true,
-      });
+      if (!onlyIfMissingUser) {
+        const { error } = await serviceClient.auth.admin.updateUserById(existingUser.id, {
+          password: passwordToApply,
+          email: loginEmail,
+          email_confirm: true,
+        });
 
-      if (error) {
-        return json(500, { error: `Unable to update existing auth user: ${error.message}` });
+        if (error) {
+          return json(500, { error: `Unable to update existing auth user: ${error.message}` });
+        }
       }
     } else if (fallbackAuthUserId) {
-      // User was found by auth_user_id (email might have changed)
-      const { error } = await serviceClient.auth.admin.updateUserById(fallbackAuthUserId, {
-        password: passwordToApply,
-        email: loginEmail, // Update email to match login_email
-        email_confirm: true,
-      });
+      if (!onlyIfMissingUser) {
+        const { error } = await serviceClient.auth.admin.updateUserById(fallbackAuthUserId, {
+          password: passwordToApply,
+          email: loginEmail,
+          email_confirm: true,
+        });
 
-      if (error) {
-        return json(500, { error: `Unable to update auth user by ID: ${error.message}` });
+        if (error) {
+          return json(500, { error: `Unable to update auth user by ID: ${error.message}` });
+        }
       }
     } else {
       // Create new user

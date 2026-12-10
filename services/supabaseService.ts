@@ -1482,8 +1482,10 @@ class SupabaseService {
         portalRole: input.portalRole,
         temporaryPassword: input.temporaryPassword,
         useDefaultPassword: input.useDefaultPassword ?? false,
+        onlyIfMissingUser: input.onlyIfMissingUser ?? false,
         sendResetEmail: input.sendResetEmail ?? false,
         redirectTo: redirect.url,
+        personnelId: input.personnelId ?? null,
       };
 
       let { data: sessionData } = await this.client.auth.getSession();
