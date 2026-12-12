@@ -2088,14 +2088,14 @@ class SupabaseService {
 
   async createShow(show: Omit<ShowInformation, 'ShowID'>): Promise<ApiResponse<ShowInformation>> {
     try {
+      const category = this.normalizeProgramCategory(show.ProgramCategory, undefined);
+      const workflowProfile = this.normalizeWorkflowProfile(show.WorkflowProfile, category);
       const parsedDirectorId = Number(show.DirectorID);
       const directorId = Number.isFinite(parsedDirectorId) && parsedDirectorId > 0 ? parsedDirectorId : null;
       const parsedGuestDirectorPersonnelId = Number(show.GuestDirectorPersonnelID);
       const guestDirectorPersonnelId = category === 'jtf_presents' && !directorId && Number.isFinite(parsedGuestDirectorPersonnelId) && parsedGuestDirectorPersonnelId > 0
         ? parsedGuestDirectorPersonnelId
         : null;
-      const category = this.normalizeProgramCategory(show.ProgramCategory, undefined);
-      const workflowProfile = this.normalizeWorkflowProfile(show.WorkflowProfile, category);
 
       const parsedClassOfferingId = Number(show.ClassOfferingID);
       const classOfferingId = category === 'student_show' && Number.isFinite(parsedClassOfferingId) && parsedClassOfferingId > 0
