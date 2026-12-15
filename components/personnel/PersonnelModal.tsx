@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Personnel, ModalMode } from '../../types';
 import { Loader } from '../common/Loader';
+import { formatLocalDate } from '../../utils/dateUtils';
 
 interface PersonnelModalProps {
   isOpen: boolean;
@@ -257,7 +258,7 @@ export const PersonnelModal: React.FC<PersonnelModalProps> = ({
                   />
                 ) : (
                   <p className="py-2 text-gray-900">
-                    {formData.Birthday ? new Date(formData.Birthday).toLocaleDateString() : ''}
+                    {formatLocalDate(formData.Birthday)}
                   </p>
                 )}
               </div>

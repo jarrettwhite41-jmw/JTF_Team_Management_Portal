@@ -3,6 +3,7 @@ import { Loader } from '../components/common/Loader';
 import { Message } from '../components/common/Message';
 import { ClassLevels, ClassOfferings, StudentProfileData } from '../types';
 import { gasService } from '../services/googleAppsScript';
+import { formatLocalDate } from '../utils/dateUtils';
 
 interface StudentProfileProps {
   studentId: number;
@@ -170,16 +171,11 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({ studentId, onBac
   };
 
   const fmtDate = (d?: Date | string) => {
-    if (!d) return '-';
-    try {
-      return new Date(d as string).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-      });
-    } catch {
-      return String(d);
-    }
+    return formatLocalDate(d, '-', 'en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
   };
 
   const statusBadgeClass = (s: string) => {

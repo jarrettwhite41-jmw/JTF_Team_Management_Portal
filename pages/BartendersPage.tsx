@@ -3,6 +3,7 @@ import { Loader } from '../components/common/Loader';
 import { Message } from '../components/common/Message';
 import { BartenderWithDetails, Personnel } from '../types';
 import { gasService } from '../services/googleAppsScript';
+import { formatLocalDate } from '../utils/dateUtils';
 
 export const BartendersPage: React.FC = () => {
   const [bartenders, setBartenders] = useState<BartenderWithDetails[]>([]);
@@ -163,8 +164,7 @@ export const BartendersPage: React.FC = () => {
   };
 
   const formatDate = (d?: string) => {
-    if (!d || d === 'N/A') return 'N/A';
-    try { return new Date(d).toLocaleDateString(); } catch { return d; }
+    return formatLocalDate(d, 'N/A');
   };
 
   const boolLabel = (val: boolean | string | undefined) => {

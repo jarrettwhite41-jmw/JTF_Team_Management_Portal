@@ -4,6 +4,7 @@ import { Loader } from '../components/common/Loader';
 import { Message } from '../components/common/Message';
 import { CastMemberWithDetails, MasterGame, MasterGameInput, PageType, Personnel, PortalNavigationContext } from '../types';
 import { supabaseService as gasService } from '../services/supabaseService';
+import { formatLocalDate } from '../utils/dateUtils';
 
 interface CastDirectoryProps {
   canManageGames?: boolean;
@@ -458,12 +459,7 @@ export const CastDirectory: React.FC<CastDirectoryProps> = ({
   };
 
   const formatDate = (dateString: string) => {
-    if (!dateString) return 'TBD';
-    try {
-      return new Date(dateString).toLocaleDateString();
-    } catch {
-      return dateString;
-    }
+    return formatLocalDate(dateString, 'TBD');
   };
 
   return (

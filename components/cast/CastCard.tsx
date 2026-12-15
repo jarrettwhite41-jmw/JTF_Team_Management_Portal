@@ -1,5 +1,6 @@
 import React from 'react';
 import { CastMemberWithDetails } from '../../types';
+import { formatLocalDate } from '../../utils/dateUtils';
 
 interface CastCardProps {
   castMember: CastMemberWithDetails;
@@ -18,12 +19,7 @@ export const CastCard: React.FC<CastCardProps> = ({ castMember, onClick, onRemov
   };
 
   const formatDate = (dateString: string) => {
-    if (!dateString) return '—';
-    try {
-      return new Date(dateString).toLocaleDateString();
-    } catch {
-      return dateString;
-    }
+    return formatLocalDate(dateString, '—');
   };
 
   const showCount = castMember.ShowCount ?? 0;
