@@ -39,6 +39,15 @@ class AuthService {
 
     const { error } = await supabase.auth.updateUser({ password });
     if (error) return { success: false, error: error.message };
+
+    const { data: sessionData } = await supabase.auth.getSession();
+    const accessToken = sessionData.session?.access_token;
+    if (accessToken) {
+      await supabase.functions.invoke('complete-portal-password-change', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      await supabase.auth.refreshSession();
+    }
     return { success: true };
   }
 
@@ -46,21 +55,14 @@ class AuthService {
     const normalized = email.trim().toLowerCase();
     if (!normalized) return { success: false, error: 'Enter your email address.' };
 
-    const { data: allowed } = await supabase.rpc('can_request_portal_password_reset', {
-      p_email: normalized,
-      p_portal_name: 'team',
+    const portalUrl = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const { data, error } = await supabase.functions.invoke('request-portal-password-reset', {
+      body: { email: normalized, portalName: 'team', portalUrl },
     });
-
-    if (!allowed) {
-      return { success: true };
-    }
-
-    const redirectTo = typeof window !== 'undefined' ? `${window.location.origin}/?type=recovery` : undefined;
-    const { error } = await supabase.auth.resetPasswordForEmail(
-      normalized,
-      redirectTo ? { redirectTo } : undefined,
-    );
     if (error) return { success: false, error: error.message };
+    if (data && typeof data === 'object' && 'error' in data && data.error) {
+      return { success: false, error: String(data.error) };
+    }
     return { success: true };
   }
 

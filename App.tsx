@@ -122,6 +122,9 @@ const App: React.FC = () => {
       try {
         const user = await authService.getCurrentUser();
         if (!mounted) return;
+        if ((user?.app_metadata as Record<string, unknown> | undefined)?.must_change_password === true) {
+          setIsPasswordRecovery(true);
+        }
         setSessionUserId(user?.id ?? null);
         setSessionEmail(user?.email ?? null);
       } finally {
@@ -132,7 +135,10 @@ const App: React.FC = () => {
     initializeAuth();
 
     const { data } = authService.onAuthStateChange((event, session) => {
-      if (event === 'PASSWORD_RECOVERY') {
+      if (
+        event === 'PASSWORD_RECOVERY' ||
+        (session?.user?.app_metadata as Record<string, unknown> | undefined)?.must_change_password === true
+      ) {
         setIsPasswordRecovery(true);
       }
       setSessionUserId(session?.user?.id ?? null);
