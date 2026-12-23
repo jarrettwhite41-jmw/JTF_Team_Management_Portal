@@ -27,6 +27,16 @@ class AuthService {
     return { success: true };
   }
 
+  async signInWithGoogle(): Promise<{ success: boolean; error?: string }> {
+    const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: redirectTo ? { redirectTo } : undefined,
+    });
+    if (error) return { success: false, error: error.message };
+    return { success: true };
+  }
+
   async signOut() {
     await supabase.auth.signOut();
   }

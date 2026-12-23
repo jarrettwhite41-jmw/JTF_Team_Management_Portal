@@ -18,9 +18,9 @@ export const Login: React.FC = () => {
     if (isResetMode) {
       const result = await authService.requestPasswordReset(email.trim());
       if (!result.success) {
-        setError(result.error || 'Unable to send reset link.');
+        setError(result.error || 'Unable to send temporary password.');
       } else {
-        setResetNotice('If an active account exists for that email, a password reset link has been sent. Check your inbox and spam folder.');
+        setResetNotice('If an active account exists for that email, a temporary password has been sent. Check your inbox and sign in with it to choose your own password.');
       }
       setIsSubmitting(false);
       return;
@@ -96,8 +96,27 @@ export const Login: React.FC = () => {
           >
             {isSubmitting
               ? (isResetMode ? 'Sending...' : 'Signing In...')
-              : (isResetMode ? 'Send Reset Link' : 'Sign In')}
+              : (isResetMode ? 'Send Temporary Password' : 'Sign In')}
           </button>
+
+          {!isResetMode && (
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={async () => {
+                setError(null);
+                setIsSubmitting(true);
+                const res = await authService.signInWithGoogle();
+                if (!res.success) {
+                  setError(res.error || 'Unable to start Google sign-in.');
+                  setIsSubmitting(false);
+                }
+              }}
+              className="w-full px-4 py-2 rounded-lg border border-gray-300 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 disabled:opacity-60"
+            >
+              Continue with Google
+            </button>
+          )}
 
           <button
             type="button"
