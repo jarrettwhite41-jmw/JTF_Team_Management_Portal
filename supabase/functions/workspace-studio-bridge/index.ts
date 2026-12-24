@@ -119,10 +119,16 @@ Deno.serve(async (req) => {
       const showIds = (shows ?? []).map((s: any) => Number(s.show_id)).filter(Number.isFinite);
       const [perfRes, crewRes, setlistRes, directorNamesRes] = await Promise.all([
         showIds.length > 0
-          ? serviceClient.from('show_performances').select('show_id, personnel_id').in('show_id', showIds)
+          ? serviceClient
+              .from('show_performances')
+              .select('show_id, personnel_id, personnel(first_name, last_name)')
+              .in('show_id', showIds)
           : Promise.resolve({ data: [], error: null }),
         showIds.length > 0
-          ? serviceClient.from('crew_duties').select('show_id, personnel_id').in('show_id', showIds)
+          ? serviceClient
+              .from('crew_duties')
+              .select('show_id, personnel_id, personnel(first_name, last_name), crew_duty_types(duty_name)')
+              .in('show_id', showIds)
           : Promise.resolve({ data: [], error: null }),
         showIds.length > 0
           ? serviceClient
@@ -136,16 +142,29 @@ Deno.serve(async (req) => {
           : Promise.resolve({ data: [], error: null }),
       ]);
 
-      const castCountByShow = new Map<number, number>();
+      const castNamesByShow = new Map<number, string[]>();
       (perfRes.data ?? []).forEach((r: any) => {
         const id = Number(r.show_id);
-        castCountByShow.set(id, (castCountByShow.get(id) ?? 0) + 1);
+        const p = Array.isArray(r.personnel) ? r.personnel[0] : r.personnel;
+        const name = p ? `${p.first_name || ''} ${p.last_name || ''}`.trim() : '';
+        if (!castNamesByShow.has(id)) castNamesByShow.set(id, []);
+        if (name && !castNamesByShow.get(id)!.includes(name)) {
+          castNamesByShow.get(id)!.push(name);
+        }
       });
 
-      const crewCountByShow = new Map<number, number>();
+      const crewNamesByShow = new Map<number, string[]>();
       (crewRes.data ?? []).forEach((r: any) => {
         const id = Number(r.show_id);
-        crewCountByShow.set(id, (crewCountByShow.get(id) ?? 0) + 1);
+        const p = Array.isArray(r.personnel) ? r.personnel[0] : r.personnel;
+        const dt = Array.isArray(r.crew_duty_types) ? r.crew_duty_types[0] : r.crew_duty_types;
+        const name = p ? `${p.first_name || ''} ${p.last_name || ''}`.trim() : '';
+        const duty = dt?.duty_name ? String(dt.duty_name).trim() : '';
+        const label = name ? (duty ? `${name} (${duty})` : name) : '';
+        if (!crewNamesByShow.has(id)) crewNamesByShow.set(id, []);
+        if (label && !crewNamesByShow.get(id)!.includes(label)) {
+          crewNamesByShow.get(id)!.push(label);
+        }
       });
 
       const hasReleasedByShow = new Set<number>();
@@ -169,6 +188,8 @@ Deno.serve(async (req) => {
           : hasDraftByShow.has(id)
             ? 'Draft'
             : 'None';
+        const castNames = (castNamesByShow.get(id) ?? []).sort((a, b) => a.localeCompare(b));
+        const crewNames = (crewNamesByShow.get(id) ?? []).sort((a, b) => a.localeCompare(b));
         return {
           show_id: id,
           show_date: s.show_date,
@@ -178,8 +199,10 @@ Deno.serve(async (req) => {
           status: s.status,
           program_category: s.program_category,
           director: directorByShow.get(id) ?? 'Unassigned',
-          cast_count: castCountByShow.get(id) ?? 0,
-          crew_count: crewCountByShow.get(id) ?? 0,
+          cast_count: castNames.length,
+          cast_names: castNames.join(', '),
+          crew_count: crewNames.length,
+          crew_names: crewNames.join(', '),
           setlist_status: setlistStatus,
         };
       });
@@ -202,18 +225,32 @@ Deno.serve(async (req) => {
       const { data: enrollments } = offeringIds.length > 0
         ? await serviceClient
             .from('student_enrollments')
-            .select('offering_id, student_info(welcome_package_signed)')
+            .select('offering_id, student_info(welcome_package_signed, personnel(first_name, last_name))')
             .in('offering_id', offeringIds)
         : { data: [] };
 
-      const enrolledByOff = new Map<number, number>();
+      const studentNamesByOff = new Map<number, string[]>();
+      const pendingStudentNamesByOff = new Map<number, string[]>();
+      const enrolledCountByOff = new Map<number, number>();
       const pendingPacketsByOff = new Map<number, number>();
       (enrollments ?? []).forEach((e: any) => {
         const oid = Number(e.offering_id);
-        enrolledByOff.set(oid, (enrolledByOff.get(oid) ?? 0) + 1);
+        enrolledCountByOff.set(oid, (enrolledCountByOff.get(oid) ?? 0) + 1);
         const sInfo = Array.isArray(e.student_info) ? e.student_info[0] : e.student_info;
+        const p = sInfo
+          ? (Array.isArray(sInfo.personnel) ? sInfo.personnel[0] : sInfo.personnel)
+          : null;
+        const name = p ? `${p.first_name || ''} ${p.last_name || ''}`.trim() : '';
+        if (!studentNamesByOff.has(oid)) studentNamesByOff.set(oid, []);
+        if (name && !studentNamesByOff.get(oid)!.includes(name)) {
+          studentNamesByOff.get(oid)!.push(name);
+        }
         if (!sInfo?.welcome_package_signed) {
           pendingPacketsByOff.set(oid, (pendingPacketsByOff.get(oid) ?? 0) + 1);
+          if (!pendingStudentNamesByOff.has(oid)) pendingStudentNamesByOff.set(oid, []);
+          if (name && !pendingStudentNamesByOff.get(oid)!.includes(name)) {
+            pendingStudentNamesByOff.get(oid)!.push(name);
+          }
         }
       });
 
@@ -226,6 +263,8 @@ Deno.serve(async (req) => {
           : null;
         const roomObj = Array.isArray(o.rooms) ? o.rooms[0] : o.rooms;
         const instructor = inst ? `${inst.first_name || ''} ${inst.last_name || ''}`.trim() : 'TBD';
+        const studentNames = (studentNamesByOff.get(oid) ?? []).sort((a, b) => a.localeCompare(b));
+        const pendingNames = (pendingStudentNamesByOff.get(oid) ?? []).sort((a, b) => a.localeCompare(b));
         return {
           offering_id: oid,
           level_name: lvl?.level_name ?? `Offering #${oid}`,
@@ -236,9 +275,11 @@ Deno.serve(async (req) => {
           meeting_time: '',
           room: roomObj?.room_name ?? '',
           status: o.status,
-          enrolled_count: enrolledByOff.get(oid) ?? 0,
+          enrolled_count: enrolledCountByOff.get(oid) ?? 0,
           max_students: o.max_students,
+          student_names: studentNames.join(', '),
           pending_welcome_packets: pendingPacketsByOff.get(oid) ?? 0,
+          pending_packet_students: pendingNames.join(', '),
         };
       });
 
