@@ -191,7 +191,7 @@ Deno.serve(async (req) => {
     if (action === 'get_class_rosters_snapshot') {
       const { data: offerings, error: offErr } = await serviceClient
         .from('class_offerings')
-        .select('offering_id, start_date, end_date, status, max_students, venue_or_room, meeting_days, meeting_time, class_levels(level_name), personnel(first_name, last_name)')
+        .select('offering_id, start_date, end_date, status, max_students, class_levels(level_name), teachers(personnel_id, personnel(first_name, last_name)), rooms(room_name)')
         .in('status', ['Upcoming', 'Active', 'In Progress', 'Open'])
         .order('start_date', { ascending: true })
         .limit(50);
@@ -220,7 +220,11 @@ Deno.serve(async (req) => {
       const rows = (offerings ?? []).map((o: any) => {
         const oid = Number(o.offering_id);
         const lvl = Array.isArray(o.class_levels) ? o.class_levels[0] : o.class_levels;
-        const inst = Array.isArray(o.personnel) ? o.personnel[0] : o.personnel;
+        const teacherObj = Array.isArray(o.teachers) ? o.teachers[0] : o.teachers;
+        const inst = teacherObj
+          ? (Array.isArray(teacherObj.personnel) ? teacherObj.personnel[0] : teacherObj.personnel)
+          : null;
+        const roomObj = Array.isArray(o.rooms) ? o.rooms[0] : o.rooms;
         const instructor = inst ? `${inst.first_name || ''} ${inst.last_name || ''}`.trim() : 'TBD';
         return {
           offering_id: oid,
@@ -228,9 +232,9 @@ Deno.serve(async (req) => {
           instructor,
           start_date: o.start_date,
           end_date: o.end_date,
-          meeting_days: o.meeting_days,
-          meeting_time: o.meeting_time,
-          room: o.venue_or_room,
+          meeting_days: '',
+          meeting_time: '',
+          room: roomObj?.room_name ?? '',
           status: o.status,
           enrolled_count: enrolledByOff.get(oid) ?? 0,
           max_students: o.max_students,
