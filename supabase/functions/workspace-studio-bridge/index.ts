@@ -117,7 +117,14 @@ Deno.serve(async (req) => {
       if (showsErr) throw showsErr;
 
       const showIds = (shows ?? []).map((s: any) => Number(s.show_id)).filter(Number.isFinite);
-      const [perfRes, crewRes, setlistRes, directorNamesRes] = await Promise.all([
+      const directorIds = Array.from(
+        new Set((shows ?? []).map((s: any) => Number(s.director_id)).filter((id) => Number.isFinite(id) && id > 0))
+      );
+      const guestDirectorPersonnelIds = Array.from(
+        new Set((shows ?? []).map((s: any) => Number(s.guest_director_personnel_id)).filter((id) => Number.isFinite(id) && id > 0))
+      );
+
+      const [perfRes, crewRes, setlistRes, directorsRes, guestPersonnelRes] = await Promise.all([
         showIds.length > 0
           ? serviceClient
               .from('show_performances')
@@ -137,10 +144,32 @@ Deno.serve(async (req) => {
               .in('show_id', showIds)
               .in('visibility_scope', ['setlist', 'setlist_draft'])
           : Promise.resolve({ data: [], error: null }),
-        showIds.length > 0
-          ? serviceClient.rpc('list_show_director_names', { p_show_ids: showIds })
+        directorIds.length > 0
+          ? serviceClient
+              .from('directors')
+              .select('director_id, personnel(first_name, last_name)')
+              .in('director_id', directorIds)
+          : Promise.resolve({ data: [], error: null }),
+        guestDirectorPersonnelIds.length > 0
+          ? serviceClient
+              .from('personnel')
+              .select('personnel_id, first_name, last_name')
+              .in('personnel_id', guestDirectorPersonnelIds)
           : Promise.resolve({ data: [], error: null }),
       ]);
+
+      const directorNameByDirectorId = new Map<number, string>();
+      (directorsRes.data ?? []).forEach((r: any) => {
+        const p = Array.isArray(r.personnel) ? r.personnel[0] : r.personnel;
+        const name = p ? `${p.first_name || ''} ${p.last_name || ''}`.trim() : '';
+        if (name) directorNameByDirectorId.set(Number(r.director_id), name);
+      });
+
+      const guestNameByPersonnelId = new Map<number, string>();
+      (guestPersonnelRes.data ?? []).forEach((p: any) => {
+        const name = `${p.first_name || ''} ${p.last_name || ''}`.trim();
+        if (name) guestNameByPersonnelId.set(Number(p.personnel_id), name);
+      });
 
       const castNamesByShow = new Map<number, string[]>();
       (perfRes.data ?? []).forEach((r: any) => {
@@ -175,11 +204,6 @@ Deno.serve(async (req) => {
         if (r.visibility_scope === 'setlist_draft') hasDraftByShow.add(id);
       });
 
-      const directorByShow = new Map<number, string>();
-      (directorNamesRes.data ?? []).forEach((r: any) => {
-        if (r.director_name) directorByShow.set(Number(r.show_id), String(r.director_name));
-      });
-
       const rows = (shows ?? []).map((s: any) => {
         const id = Number(s.show_id);
         const typeObj = Array.isArray(s.show_types) ? s.show_types[0] : s.show_types;
@@ -190,6 +214,10 @@ Deno.serve(async (req) => {
             : 'None';
         const castNames = (castNamesByShow.get(id) ?? []).sort((a, b) => a.localeCompare(b));
         const crewNames = (crewNamesByShow.get(id) ?? []).sort((a, b) => a.localeCompare(b));
+        const directorName =
+          (s.director_id ? directorNameByDirectorId.get(Number(s.director_id)) : null) ||
+          (s.guest_director_personnel_id ? guestNameByPersonnelId.get(Number(s.guest_director_personnel_id)) : null) ||
+          'Unassigned';
         return {
           show_id: id,
           show_date: s.show_date,
@@ -198,7 +226,7 @@ Deno.serve(async (req) => {
           show_type: typeObj?.show_type_name ?? null,
           status: s.status,
           program_category: s.program_category,
-          director: directorByShow.get(id) ?? 'Unassigned',
+          director: directorName,
           cast_count: castNames.length,
           cast_names: castNames.join(', '),
           crew_count: crewNames.length,
